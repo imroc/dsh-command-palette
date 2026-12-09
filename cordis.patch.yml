@@ -1,0 +1,4 @@
+# Bundle patch: mount the plugin row. The row name must match this package name.
+- insert:
+    - id: imroc-command-palette
+      name: '@imrocchan/dsh-command-palette'

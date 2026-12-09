@@ -1,0 +1,67 @@
+[English](README.md) | **简体中文**
+
+# dsh-command-palette
+
+给 DeepSeek Harness Web UI 用的键盘优先命令面板：一个浮层里按最近更新时间切换会话，也能搜工作区、文件和已注册的快捷键命令。
+
+## 解决什么问题
+
+内置的侧边栏搜索是嵌在侧栏里的输入框，虽然按最近更新排序、能匹配标题，但没有居中的快速切换框、没有分类过滤，也没有一个「搜所有东西」的键盘入口。
+
+## 功能
+
+- `⌘⇧P` 打开「全部」，`⌘K` 只打开「会话」（macOS Web/Desktop）。
+- 五个分类：全部 / 会话 / 工作区 / 文件 / 操作。`←` `→` 或 `Tab` 切分类，`↑` `↓` 选择，`Enter` 打开，`Esc` 关闭。
+- 会话按 `updatedAt` 降序（Host 的「最后一次人类提问时间」）；默认隐藏空白会话、归档会话与子代理会话，底栏可临时显示子代理会话。
+- 输入时按标题、工作区/项目名、路径、命令 id 与别名过滤：前缀 > 子串 > 有序子序列打分，同分按最近更新时间兜底。
+- 文件走 Host 的 file-reference 接口，针对当前会话查询，带去抖与 `AbortController` 取消。
+- 操作直接读实时快捷键目录，其它插件注册的命令会自动出现。
+- 会话行显示「工作中」徽标与相对时间；明暗主题跟随 `--dsw-alias-*` token；中英文案走 Client locale service。
+
+## 实现
+
+纯 client half 的 profile 插件：Host 半是空 `apply()`，浏览器半是 `__ModuleLoader__` closure factory，注册两条快捷键：
+
+1. `ctx.shortcuts.register` 的可改键命令（`⌘⇧P`）；
+2. `registerFixed` + `observeFixedInput` 的只读固定动作（`⌘K`）——因为 Web 快捷键白名单不允许裸 `primary+KeyK`。
+
+弹层注册到 `shell.overlay`（list/root、`replaceRisk: none`），用渲染器的 `useDocumentPortal()` 渲染。数据来自 `ctx.sessions.list`、`ctx.workspaces.list`、`ctx.shortcuts.catalog`、`ctx.remote.fileReferences.list`；切换用 `ctx.uiWorkspace.openSession/openWorkspace`、`ctx.sidebarRight.openResource`、`ctx.shortcuts.registry.invoke`。不 import 任何 Harness Client 包，也不在组件外写 DOM。
+
+设计决策与后续迭代清单见 [references/DESIGN.md](references/DESIGN.md)。
+
+## 环境要求
+
+- DeepSeek Harness `>= 0.2.2-rc.5`，`web` profile（纯客户端插件）。
+- 默认键位只绑 macOS；其它平台可在快捷键设置页改键后使用。
+
+## 安装
+
+GitHub 源码安装：
+
+```sh
+dsh plugin --profile web add github:imroc/dsh-command-palette
+```
+
+本地开发用 link 软链：
+
+```sh
+dsh plugin --profile web add "@imrocchan/dsh-command-palette@link:/path/to/dsh-command-palette"
+```
+
+然后刷新页面。`dsh plugin add` 会自动对账 `dsh.profile.bundles`，不用手改 patch。
+
+## 验证
+
+1. 刷新页面，按 `⌘⇧P`（全部）或 `⌘K`（仅会话）。
+2. 输入会话标题的一部分，`↑`/`↓` 选择、`Enter` 打开，主视图切到该会话。
+3. 到「设置 → 通用 → 快捷键」看：`palette.openAll` 是可改键命令，`palette.openSessions` 是固定动作。
+
+## 回滚
+
+```sh
+dsh plugin --profile web remove @imrocchan/dsh-command-palette
+```
+
+## License
+
+MIT，见 [LICENSE](LICENSE)。

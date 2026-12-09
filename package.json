@@ -1,0 +1,53 @@
+{
+  "name": "@imrocchan/dsh-command-palette",
+  "version": "0.1.0",
+  "description": "A keyboard-first command palette for DeepSeek Harness Web: switch sessions by recency, search workspaces, files and actions from one overlay.",
+  "license": "MIT",
+  "type": "module",
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "lib",
+    "cordis.patch.yml",
+    "icon.svg"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/imroc/dsh-command-palette.git"
+  },
+  "homepage": "https://github.com/imroc/dsh-command-palette",
+  "bugs": {
+    "url": "https://github.com/imroc/dsh-command-palette/issues"
+  },
+  "author": "roc <i@roc.im>",
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "command-palette",
+    "keyboard",
+    "session-switcher"
+  ],
+  "dsh": {
+    "engines": {
+      "dsh": ">=0.2.2-rc.5"
+    },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-shortcuts",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-workspace",
+        "@deepseek-ai/dsh-api-session-controller"
+      ]
+    }
+  }
+}

@@ -1,0 +1,67 @@
+**English** | [简体中文](README.zh.md)
+
+# dsh-command-palette
+
+A keyboard-first command palette for the DeepSeek Harness Web UI. One overlay to switch sessions by recency, and to search workspaces, files and registered shortcut commands.
+
+## The problem
+
+The built-in sidebar search is a text field inside the sidebar. It sorts by recency and matches titles, but there is no floating quick-switcher, no category filters and no single keyboard entry for "everything searchable".
+
+## What it does
+
+- `⌘⇧P` opens the palette on **All**; `⌘K` opens it on **Sessions** only (macOS Web/Desktop).
+- Five filters: All / Sessions / Workspaces / Files / Actions. `←` `→` or `Tab` switches the filter, `↑` `↓` moves, `Enter` opens, `Esc` closes.
+- Sessions are ordered by `updatedAt` descending (the Host's durable "last human prompt" time). Blank, archived and subagent sessions are hidden; a footer toggle reveals subagent sessions.
+- Typing filters by title, workspace/project name, path, command id and aliases: prefix, substring and ordered-subsequence scoring, with recency as the tie-break.
+- Files are looked up through the Host file-reference endpoint for the active session, debounced and cancellable.
+- Actions are read from the live shortcut catalog, so commands registered by other plugins appear automatically.
+- Session rows show a live `running` badge and a compact relative age; light/dark themes follow `--dsw-alias-*` tokens; zh/en copy uses the Client locale service.
+
+## How it works
+
+A client-only profile plugin. The Host half is an empty `apply()`; the browser half is a `__ModuleLoader__` closure factory that registers:
+
+1. One editable shortcut command (`ctx.shortcuts.register`) for `⌘⇧P`.
+2. One read-only fixed action (`registerFixed` + `observeFixedInput`) for `⌘K`, because the Web shortcut whitelist rejects a bare `primary+KeyK` binding.
+
+The overlay is registered into `shell.overlay` (a list/root slot, `replaceRisk: none`) and rendered through the renderer's `useDocumentPortal()`. Data comes from `ctx.sessions.list`, `ctx.workspaces.list`, `ctx.shortcuts.catalog` and `ctx.remote.fileReferences.list`; switching uses `ctx.uiWorkspace.openSession/openWorkspace`, `ctx.sidebarRight.openResource` and `ctx.shortcuts.registry.invoke`. No Harness Client package is imported and no DOM is written outside the component.
+
+Design decisions and the iteration backlog live in [references/DESIGN.md](references/DESIGN.md).
+
+## Requirements
+
+- DeepSeek Harness `>= 0.2.2-rc.5`, `web` profile (client-only plugin).
+- macOS for the default key bindings; other platforms can open the palette from the shortcut settings page or by rebinding later.
+
+## Install
+
+From GitHub source:
+
+```sh
+dsh plugin --profile web add github:imroc/dsh-command-palette
+```
+
+For local development, link the checkout instead:
+
+```sh
+dsh plugin --profile web add "@imrocchan/dsh-command-palette@link:/path/to/dsh-command-palette"
+```
+
+Then refresh the Web page. `dsh plugin add` reconciles `dsh.profile.bundles` automatically; you do not need to edit the patch by hand.
+
+## Verify
+
+1. Refresh the page and press `⌘⇧P` (All) or `⌘K` (Sessions).
+2. Type part of a session title, use `↑`/`↓` and `Enter`; the main view switches to that session.
+3. Check **Settings → General → Keyboard shortcuts**: `palette.openAll` appears as an editable command and `palette.openSessions` as a fixed action.
+
+## Rollback
+
+```sh
+dsh plugin --profile web remove @imrocchan/dsh-command-palette
+```
+
+## License
+
+MIT — see [LICENSE](LICENSE).
