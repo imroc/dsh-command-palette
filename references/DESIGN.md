@@ -27,6 +27,16 @@
 
 `shell.overlay` 是 list/root 浮层（`replaceRisk: none`），官方自己的对话框也挂这里。组件拿标准 prop `useDocumentPortal()` 把内容渲染到 `body > [data-document-portal]`，避免手机抽屉层级盖住面板；`onKeyDownCapture` 收原生 document 事件。样式用一个 `<style>` 标签由 `ctx.effect` 管理生命周期，类名前缀 `icp-`，颜色只用 `--dsw-alias-*`。
 
+## 首版实测踩坑：`inject.hooks` 会变成 `use<Name>` hooks（2026-12-09）
+
+v0.1.0 装机后用户按 `⌘⇧P` / `⌘K` 无任何反应。逐层排查（用内嵌浏览器 + `browser_embedded_eval` 读 `window.__dshClientCtx`）：
+
+- `style[data-imroc-command-palette]` 已注入、`shortcuts.catalog` 里有 `palette.openAll`（mac 平台键 `⇧⌘P`，`issue:null`、无冲突）、`fixedCatalog` 里有 `palette.openSessions`，`slots.entries('shell.overlay')` 也有我们的 entry ⇒ **插件激活、快捷键都注册成功，问题在渲染侧**。
+- `slots.snapshot('shell.overlay')[0].occupants` 里我们的 occupant 是唯一 `active:false`（其余 16 个 true）⇒ 组件首次渲染抛错被 `reportEntryError(..., {abdicate:true})` 弃权，之后再也不渲染；于是 `registry.invoke('palette.openAll')` 能成功执行、store 也更新，但屏幕上什么都不出现。
+- 根因：官方 `SlotInjectFace<I>` 把 `inject` 返回值里保留的 `hooks` 舱位转换成绑定 selector hooks：`{hooks:{palette:store}}` → 组件 props 是 `{usePalette(selector), ...}`，**不存在 `props.hooks.palette`**（`packages/client/ui-slots/src/client/index.ts:595-602`）。v0.1.0 的组件读 `props.hooks.palette` 直接 TypeError。qzsy 面板用 `const {usePalette} = props; usePalette(s => s.open)` 正是这个契约。
+- 修法（v0.1.1）：`inject` 同时透传一个普通成员 `paletteStore: store`，组件读 `props.paletteStore || props.hooks?.palette`，继续用 `useSyncExternalStore(store.subscribe, store.getSnapshot)`；既保留官方 hooks 约定，又不依赖 selector hook 语义。
+- 复验：刷新后 occupant `active:true`；`registry.invoke` 后面板出现（50 行、5 分类、中文 placeholder）、`Escape` 关闭；用户 mac 标签用 BrowserSkill 派发 `Meta+Shift+P`（面板打开、分类「全部」）与 `Meta+K`（切到「会话」）都通过。**注意**：BrowserSkill 的 `press` 是 CDP 派发到渲染器，会绕过浏览器 UI 对 `⌘K` 的拦截；Chrome/Safari 里 `⌘K` 默认聚焦地址栏，真人按键能否送达仍需实机确认（官方 Web 白名单禁裸 `primary+KeyK` 就是这个原因）。
+
 ## 迭代清单（按优先级）
 
 1. 拼音/中英混拼搜索（可 vendored 一个 MIT 引擎，或自己写轻量首字母表）。
