@@ -28,6 +28,25 @@
 - 版本漂移与取舍：master（0.2.3-alpha.4 方向）把状态拆到 `dsh-client-ui-session-status`，改成 Host 权威阅读记录 `SessionReadState`（`completedTurn` / `readTurn` / `manualUnread` / `failed`）、`sessionStatus/mark|follow` Remote、`completionFailed`、`ctx.uiSession.sessionStatus.mark()` 与 `status.unread` 文案；rc.5 是 `status.completed`（「已完成」）、无菜单/快捷键标记、无 `sessionStatus` Remote。字段名 `completionUnread` 未漂移，所以按 rc.5 写的读法在两者都能跑，但**严禁按 master 的拆包 / mark / failed 写码**；`dsh.engines.dsh >=0.2.2-rc.5` 允许未来升级，届时若想要持久阅读记录，需按能力探测（如 `typeof status.mark === 'function'`）加兼容分支。官方侧栏只用 `completionUnread` 画 `StateDot`（`state=done` 绿点）、不按未读排序，因此「未读优先」是面板主动扩展而非对齐官方行为。
 - 视觉标识：未读行加 `badge.unread`（「未读」/「Unread」）徽标，圆点复用 `icp-dot` 并用 `--dsw-alias-state-success-primary` 与官方 `done` 状态点同色；文案走面板自己的 `NS` 字典中英同步，不读官方 locale（rc.5 的 `status.completed` 语义不同）。徽标独立于 `running`/`current` 链，不遮住「工作中」；rc.5 里运行中会话的 `completionUnread` 已被清除，两者同时出现只是防御性情况。
 
+## 状态徽标：待批准 / 出错（v0.1.6）
+
+「工作中 / 当前 / 未读」之外补两类状态。纯函数 `sessionFlags(status, id, errorSessionIds)` 把徽标判定从 `orderSessions` 抽出来，`status` 仍是 renderer 的 root 标准 prop `useSessionStatus(s => s)`，rc.5 投影 `{running, pendingInteraction, completionUnread}`。
+
+- **待批准**：`pendingInteraction` 是每会话最高优先级的待用户交互请求（`dsh-client-ui-session` 的 `publishPendingInteractions()` 按 precedence 写入 `pendingSnapshot` 再 `publishStatus()`），官方判据是 `!== undefined`（`dsh-client-ui-conversation/src/client/stop-shortcut.ts:50`）。面板用 `Boolean()`，与之在 rc.5 实际形状（对象或 undefined）上等价，且对 `null` / `false` / `0` 更防御。判据走标准 prop，**零 inject 变更**；徽标 `badge.pending`（「待批准」/「Needs approval」）用 `--dsw-alias-state-warn-primary`，实测 `rgb(245,158,11)`。
+- **出错**：`api-session/error` 在 rc.5 **不进** `useSessionStatus` —— `UiSession` 完全不订阅它，status Map 只有三字段，`publishStatus()` 也只投影这三个；事件最终落到 session-scoped `Session.lastAgentError`（刷新即清、唯一清除点是 `Session.prompt()` 开头），**没有 error 清除事件**。因此面板在 `apply` 里用 `ctx.effect` 挂 `ctx.remote.$on('api-session/error', (sessionId, message) => ...)`（`remote` 已在 `plugin.inject`，零 manifest 变更），自维护页面级瞬态 `Set<SessionId>`，并用 `ctx.remote.$on('api-session/status', ...)` 的 `running === true`（新 turn 开始）清除；`errorStore` 的 seq 变化经 `useSyncExternalStore` 驱动 `buildRows` 重算。事件语义是「Agent failed outside a durable turn position」，`message` 只是 user-safe 错误链字符串、无 code，且受 session 资源访问控制过滤，可能漏收无权会话；徽标 `badge.error`（「出错」/「Failed」）用 `--dsw-alias-state-error-primary`，实测 `rgb(236,19,19)`。
+- **能力探测**：master 把状态拆到 `dsh-client-ui-session-status`，`SessionStatus` 多 `completionFailed: boolean`，hook 仍是同一个 `useSessionStatus`、Map 只加字段。`sessionFlags` 直接写 `entry.completionFailed === true`，rc.5 上恒 false（天然降级），升级后自动亮起，**不做 typeof 分支、不把 `uiSession` / `uiSession.sessionStatus` 加进 inject**（rc.5 无此服务会破坏装载）。
+- 徽标互不互斥：`running` / `current` 是互斥链，`failed` / `pending` / `unread` 并列且顺序固定（错误 > 待批准 > 未读），符合「运行中等待批准」这类官方语义，不遮住「工作中」。
+
+## 侧栏定位高亮（v0.1.6）
+
+选中会话行后除了 `uiWorkspace.openSession(row.id)`，还要让侧栏把用户带到那一行。调研结论：官方 `UiWorkspace` 服务（`dsh-client-ui-workspace/src/client/navigation.ts:39-146`）与 `ctx.layout` 都**没有** `expandWorkspace` / `reveal` / `scrollTo` / `focusSession`；官方确有一套 reveal 机制（`revealSessionId` → `SessionTree` 沿祖先链 `setGroupExpanded` → `Rows.tsx:649-653` 的 `scrollIntoView({block:'nearest'})`），但它是 `WorkspaceBrowser.tsx:1093` 的组件内 `useState`，无 service / cordis 事件 / inject 入口，插件够不着。运行时看到的 `uiWorkspace.view.setGroupExpanded` 是内部 store 动作（持久化键 `dsh.workspace.view.v5`），不是公开契约，**不依赖**。
+
+改用官方硬编码的稳定 `data-*` 锚点（不碰 CSS Modules hash 类名）：会话行 `data-row-key="session:<id>"`（`Rows.tsx:657`）、工作区行 `data-row-key="workspace:<group.key>"` 带 `aria-expanded`（`:298-301`）、溢出按钮 `data-row-key="overflow:<group.key>"`（`WorkspaceBrowser.tsx:633-634`）。**`data-row-key` 的值格式与面板 `orderSessions` / `orderWorkspaces` 产出的 `row.key` 完全一致**，可直接复用；`group.key` 由 `workspaces` 快照 `items[].sessionIds` 反查（纯函数 `workspaceOfSession`），未分组为 `''`。
+
+`actions.revealSession(id)` 的做法：先清掉上次的 `[data-icp-locate]`，`setTimeout(..., 0)` 等 `openSession` 的 React 更新落地，然后有限重试（3 次、间隔 60ms）找 `[data-row-key="session:<id>"]`；未命中时点 `overflow:<group.key>` 抬高水印、且仅当 `aria-expanded="false"` 时点 `workspace:<group.key>` 展开折叠组（点已展开的会把它折叠回去）；找到后 `scrollIntoView({ block:'nearest', behavior:'auto' })`（与官方同款）并写自定义属性 `data-icp-locate="true"`，1.6 秒后移除。高亮 CSS 是 `[data-row-key][data-icp-locate="true"]{box-shadow:inset 0 0 0 2px var(--dsw-alias-state-business-primary)}`，`inset` 不改布局、实测蓝色环 `rgb(65,118,230)`。
+
+边界（如实写明，别当已解决）：`openSession` **不会**主动 `setGroupExpanded` / `scrollIntoView` / 设 `revealSessionId`，侧栏展开只是 `currentGroup` effect 的间接副作用，且 `!Object.hasOwn(groupExpansion, currentGroup)` 意味着用户显式折叠过的工作区不会自动展开；水印截断（`requiredWatermark` 只对 attention 行与 `revealSessionId` 抬高）让水印之外的目标行即便点了 overflow 也可能仍不在 DOM，此时降级为「只打开不定位」；`groupBy='flat'` / `workspace-tree` 嵌套、侧栏搜索态、rail 窄态会改变 DOM 结构与滚动容器。这些都是纯 DOM 方案相对官方 reveal 的固有折衷，未引入任何新 `inject` 或 `package.json` 变更。
+
 ## UI
 
 `shell.overlay` 是 list/root 浮层（`replaceRisk: none`），官方自己的对话框也挂这里。组件拿标准 prop `useDocumentPortal()` 把内容渲染到 `body > [data-document-portal]`，避免手机抽屉层级盖住面板；键盘由 `useEffect` 挂的原生 window capture 监听处理（v0.1.2 起不用 React 合成事件，v0.1.5 起从 document capture 上移到 window capture）。样式用一个 `<style>` 标签由 `ctx.effect` 管理生命周期，类名前缀 `icp-`，颜色只用 `--dsw-alias-*`。
@@ -67,10 +86,10 @@ v0.1.1 修好面板后，用户反馈 ↑↓ 不能选、Esc 不能退出，而�
 
 ## 迭代清单（按优先级）
 
-拼音/中英混拼搜索（2026-12-09）与未读优先排序（2026-12-09）均已完成，机制与取舍见「数据与排序」。
+拼音/中英混拼搜索（2026-12-09）、未读优先排序（2026-12-09）、状态徽标与侧栏定位高亮（2026-12-09，v0.1.6）均已完成，机制与取舍见「数据与排序」及上面两节。
 
-1. 更多状态徽标（待批准 / 出错），接 `useSessionStatus` 的 `pendingInteraction` 与 `api-session/error`；`completionFailed` 要等宿主升到 master 口径才有，届时按能力探测复核。
-2. 侧栏定位高亮（选中会话后展开所属工作区并滚动到行）。
+1. ✅ 已完成（v0.1.6）：更多状态徽标（待批准 / 出错），接 `useSessionStatus` 的 `pendingInteraction` 与 `api-session/error` 订阅；`completionFailed` 按能力探测留了兼容分支。
+2. ✅ 已完成（v0.1.6）：侧栏定位高亮（选中会话后展开所属工作区并滚动到行），走官方 `data-row-key` 稳定锚点 + 有限重试。
 3. 最近打开文件、文件分类的空态与项目徽标。
 4. Windows / Linux 默认键位（需避开各自浏览器保留键）。
 5. 更多分类入口（设置分区、插件页、技能）。

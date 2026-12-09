@@ -357,3 +357,66 @@ test('rankRows keeps literal > pinyin > filtered, with recency tie-break', () =>
   assert.deepEqual(t.rankRows(rows, 'mingling', 2).map(r => r.key), ['l', 'p2']);
   assert.deepEqual(t.rankRows(rows, '', 0).map(r => r.key), ['p2', 'n', 'p1', 'l']);
 });
+
+// ------------------------------------------------- status badges / sidebar locate
+test('sessionFlags reads rc.5 shape by capability and defends against bad sources', () => {
+  const rc5 = new Map([['a', { running: true, pendingInteraction: null, completionUnread: false }]]);
+  assert.deepEqual(t.sessionFlags(rc5, 'a'), { pending: false, failed: false, unread: false });
+  assert.deepEqual(t.sessionFlags(rc5, 'missing'), { pending: false, failed: false, unread: false });
+  for (const bad of [undefined, null, {}, { get: null }, new Map(), 'nope']) {
+    assert.deepEqual(t.sessionFlags(bad, 'a'), { pending: false, failed: false, unread: false });
+  }
+  // pendingInteraction is null on rc.5 idle sessions, a truthy descriptor when waiting.
+  const waiting = new Map([['a', { pendingInteraction: { kind: 'approval' } }]]);
+  assert.equal(t.sessionFlags(waiting, 'a').pending, true);
+  assert.equal(t.sessionFlags(new Map([['a', { pendingInteraction: false }]]), 'a').pending, false);
+  assert.equal(t.sessionFlags(new Map([['a', { pendingInteraction: 0 }]]), 'a').pending, false);
+  // unread stays strictly === true, so numeric/string lookalikes do not leak in.
+  assert.equal(t.sessionFlags(new Map([['a', { completionUnread: 1 }]]), 'a').unread, false);
+  assert.equal(t.sessionFlags(new Map([['a', { completionUnread: 'true' }]]), 'a').unread, false);
+});
+
+test('sessionFlags lights up master completionFailed and the error-id fallback', () => {
+  const master = new Map([['a', { completionFailed: true, pendingInteraction: null, completionUnread: false }]]);
+  assert.equal(t.sessionFlags(master, 'a').failed, true);
+  // A lookalike value is not a failure; capability probe stays strict.
+  assert.equal(t.sessionFlags(new Map([['a', { completionFailed: 'true' }]]), 'a').failed, false);
+  // Hosts that report errors outside the status map use the optional Set channel.
+  const errors = new Set(['a']);
+  assert.equal(t.sessionFlags(new Map(), 'a', errors).failed, true);
+  assert.equal(t.sessionFlags(new Map(), 'b', errors).failed, false);
+  assert.equal(t.sessionFlags(new Map(), 'a', { has: null }).failed, false);
+  assert.equal(t.sessionFlags(new Map(), 'a').failed, false);
+});
+
+test('orderSessions exposes pending/failed flags without changing unread ranking', () => {
+  const status = new Map([
+    ['u-new', { pendingInteraction: { kind: 'approval' }, completionUnread: true }],
+    ['u-old', { completionUnread: true }],
+    ['r-new', { completionFailed: true }],
+    ['r-old', {}],
+  ]);
+  const rows = t.orderSessions(unreadList, unreadOptions({ status, errorSessionIds: new Set(['r-old']) }));
+  assert.deepEqual(rows.map(r => r.id), ['u-new', 'u-old', 'r-new', 'r-old']);
+  assert.equal(rows.find(r => r.id === 'u-new').pending, true);
+  assert.equal(rows.find(r => r.id === 'r-new').failed, true);
+  assert.equal(rows.find(r => r.id === 'r-old').failed, true);
+  assert.ok(rows.every(r => r.pending === true || r.pending === false));
+  assert.ok(rows.every(r => r.failed === true || r.failed === false));
+  // Badge flags never loosen blank/archived/subagent filtering.
+  const withSub = t.orderSessions(unreadList, unreadOptions({ status, includeSubagents: true }));
+  assert.deepEqual(withSub.map(r => r.id), ['u-new', 'u-old', 'sub', 'r-new', 'r-old']);
+});
+
+test('workspaceOfSession finds the owning workspace by sessionIds', () => {
+  const workspaces = { items: [
+    { workspaceId: 'w1', sessionIds: ['s1', 's2'] },
+    { workspaceId: 'w2', sessionIds: [] },
+  ] };
+  assert.equal(t.workspaceOfSession(workspaces, 's2'), 'w1');
+  assert.equal(t.workspaceOfSession(workspaces, 'nope'), undefined);
+  assert.equal(t.workspaceOfSession(undefined, 's2'), undefined);
+  assert.equal(t.workspaceOfSession({}, 's2'), undefined);
+  // The found id feeds `overflow:<id>` / `data-row-key` lookups in revealSession.
+  assert.equal(`overflow:${t.workspaceOfSession(workspaces, 's1')}`, 'overflow:w1');
+});

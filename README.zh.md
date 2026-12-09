@@ -17,7 +17,8 @@
 - 中文标题支持拼音搜索：`mingling` / `ml` 都能命中「命令」，`dshml` / `dshmingling` 可命中「DSH 命令面板」这类中英混排标题；英文缩写原样保留，中英混拼查询也可用，拼音命中排在字面命中之后。
 - 文件走 Host 的 file-reference 接口，针对当前会话查询，带去抖与 `AbortController` 取消。
 - 操作直接读实时快捷键目录，其它插件注册的命令会自动出现。
-- 会话行显示「工作中」/「未读」徽标与相对时间；明暗主题跟随 `--dsw-alias-*` token；中英文案走 Client locale service。
+- 会话行显示「工作中」/「待批准」/「出错」/「未读」徽标与相对时间；明暗主题跟随 `--dsw-alias-*` token；中英文案走 Client locale service。
+- 选中会话后会展开所属工作区，并短暂高亮它在侧栏里的那一行，方便看出切到了哪里。
 
 ## 实现
 
@@ -26,9 +27,11 @@
 1. `ctx.shortcuts.register` 的可改键命令（`⌘⇧P`）；
 2. `registerFixed` + `observeFixedInput` 的只读固定动作（`⌘K`）——因为 Web 快捷键白名单不允许裸 `primary+KeyK`。
 
-弹层注册到 `shell.overlay`（list/root、`replaceRisk: none`），用渲染器的 `useDocumentPortal()` 渲染。数据来自 `ctx.sessions.list`、`ctx.workspaces.list`、`ctx.shortcuts.catalog`、`ctx.remote.fileReferences.list`，以及渲染器 root 作用域标准 prop `useSessionStatus(s => s)`（`Map<SessionId, {running, pendingInteraction, completionUnread}>`）；切换用 `ctx.uiWorkspace.openSession/openWorkspace`、`ctx.sidebarRight.openResource`、`ctx.shortcuts.registry.invoke`。不 import 任何 Harness Client 包，不需要新增 `inject`，也不在组件外写 DOM。
+弹层注册到 `shell.overlay`（list/root、`replaceRisk: none`），用渲染器的 `useDocumentPortal()` 渲染。数据来自 `ctx.sessions.list`、`ctx.workspaces.list`、`ctx.shortcuts.catalog`、`ctx.remote.fileReferences.list`，以及渲染器 root 作用域标准 prop `useSessionStatus(s => s)`（`Map<SessionId, {running, pendingInteraction, completionUnread}>`）；切换用 `ctx.uiWorkspace.openSession/openWorkspace`、`ctx.sidebarRight.openResource`、`ctx.shortcuts.registry.invoke`。不 import 任何 Harness Client 包，不需要新增 `inject`。侧栏定位只往官方自己的 `data-row-key` 行上写一个临时的 `data-icp-locate` 属性，其余 DOM 都在组件内渲染。
 
-未读是 Client 侧页面级瞬态：由 `api-session/status` 的运行 → 停止下降沿得出，没有计数、不能手动标记、不持久化，刷新页面即清空。官方侧栏只用它画状态点，「未读优先」是面板自己的扩展。
+未读是 Client 侧页面级瞬态：由 `api-session/status` 的运行 → 停止下降沿得出，没有计数、不能手动标记、不持久化，刷新页面即清空。官方侧栏只用它画状态点，「未读优先」是面板自己的扩展。「待批准」读同一个标准 prop 的 `pendingInteraction`，判据与官方一致。「出错」不同：装机 `0.2.2-rc.5` 下 `api-session/error` 根本不进状态 Map（它落到会话级的 `lastAgentError`），所以面板用 `ctx.remote.$on('api-session/error', ...)` 另开订阅（`remote` 已在 inject 里，无需改 manifest），自己维护页面级瞬态集合，并在 `api-session/status` 报 `running: true` 时清除；另留了 `completionFailed === true` 的能力探测，宿主升到拆分后的状态包时这个徽标会自动亮起。
+
+官方侧栏没有公开的「展开并滚动到会话」service，它的 reveal 状态是组件内部的。选中会话因此改用官方硬编码的稳定锚点 `data-row-key="session:<id>"`（与面板自己的行 key 同格式），目标行被藏起来时点 `overflow:<workspace>` 或折叠的 `workspace:<workspace>` 行，再 `scrollIntoView({block:'nearest'})` 并留一个 1.6 秒的 `data-icp-locate` 高亮环；全程不用 CSS Modules hash 类名。目标行若超出官方水印仍可能定位不到，此时退化为「只打开不定位」。源码依据与边界见 [references/DESIGN.md](references/DESIGN.md)。
 
 面板打开期间用原生 **window capture** 监听独占键盘输入，任何 document 层的 Esc / IME 拦截都抢不到它的按键；被消费的键做 `preventDefault()` + `stopPropagation()` + `stopImmediatePropagation()`，未消费的键（含 `⌘⇧P` / `⌘K`）仍继续冒泡到 window bubble 交给官方 shortcuts。IME 组合态按键（`isComposing`、`Process`、`keyCode 229`）一律放行；另有 `focusout` 兜底，浏览器 UI 或原生输入法抢走焦点却不产生 DOM keydown 时也能关闭，按一次 `Esc` 即可退出。诊断依据见 [references/DESIGN.md](references/DESIGN.md)。
 
@@ -62,6 +65,7 @@ dsh plugin --profile web add "@imrocchan/dsh-command-palette@link:/path/to/dsh-c
 1. 刷新页面，按 `⌘⇧P`（全部）或 `⌘K`（仅会话）。
 2. 输入会话标题的一部分（中文标题如「命令」也可输入 `mingling` / `ml`），按 `↑`/`↓`（或 `Ctrl+K` / `Ctrl+J`）看选中高亮跟着移动、`Enter` 打开，主视图切到该会话；空查询与输入查询时带「未读」徽标的会话都在最前；按一次 `Esc` 即关闭。
 3. 到「设置 → 通用 → 快捷键」看：`palette.openAll` 是可改键命令，`palette.openSessions` 是固定动作。
+4. 在某个会话上触发一次批准请求或 agent 出错，看「待批准」/「出错」徽标；选中会话后侧栏对应行会短暂高亮。
 
 ## 回滚
 

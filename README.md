@@ -17,7 +17,8 @@ The built-in sidebar search is a text field inside the sidebar. It sorts by rece
 - Chinese titles are also searchable by pinyin: `mingling` and `ml` both find 「命令」, and `dshml` / `dshmingling` find a mixed title like 「DSH 命令面板」. Latin letters stay as-is, so Chinese/English mixed queries work; pinyin hits rank below every literal hit.
 - Files are looked up through the Host file-reference endpoint for the active session, debounced and cancellable.
 - Actions are read from the live shortcut catalog, so commands registered by other plugins appear automatically.
-- Session rows show live `running` / "Unread" badges and a compact relative age; light/dark themes follow `--dsw-alias-*` tokens; zh/en copy uses the Client locale service.
+- Session rows show live "Working" / "Needs approval" / "Failed" / "Unread" badges and a compact relative age; light/dark themes follow `--dsw-alias-*` tokens; zh/en copy uses the Client locale service.
+- Choosing a session expands its workspace and briefly highlights its sidebar row, so you can see where it went.
 
 ## How it works
 
@@ -26,9 +27,11 @@ A client-only profile plugin. The Host half is an empty `apply()`; the browser h
 1. One editable shortcut command (`ctx.shortcuts.register`) for `⌘⇧P`.
 2. One read-only fixed action (`registerFixed` + `observeFixedInput`) for `⌘K`, because the Web shortcut whitelist rejects a bare `primary+KeyK` binding.
 
-The overlay is registered into `shell.overlay` (a list/root slot, `replaceRisk: none`) and rendered through the renderer's `useDocumentPortal()`. Data comes from `ctx.sessions.list`, `ctx.workspaces.list`, `ctx.shortcuts.catalog`, `ctx.remote.fileReferences.list` and the renderer's root-scope standard prop `useSessionStatus(s => s)` (a `Map<SessionId, {running, pendingInteraction, completionUnread}>`); switching uses `ctx.uiWorkspace.openSession/openWorkspace`, `ctx.sidebarRight.openResource` and `ctx.shortcuts.registry.invoke`. No Harness Client package is imported, no new `inject` is needed and no DOM is written outside the component.
+The overlay is registered into `shell.overlay` (a list/root slot, `replaceRisk: none`) and rendered through the renderer's `useDocumentPortal()`. Data comes from `ctx.sessions.list`, `ctx.workspaces.list`, `ctx.shortcuts.catalog`, `ctx.remote.fileReferences.list` and the renderer's root-scope standard prop `useSessionStatus(s => s)` (a `Map<SessionId, {running, pendingInteraction, completionUnread}>`); switching uses `ctx.uiWorkspace.openSession/openWorkspace`, `ctx.sidebarRight.openResource` and `ctx.shortcuts.registry.invoke`. No Harness Client package is imported and no new `inject` is needed. The sidebar reveal only writes a temporary `data-icp-locate` attribute on the host's own `data-row-key` row; everything else is rendered inside the component.
 
-Unread is a Client-side, page-level transient state observed from `api-session/status` falling edges: it has no count, no manual mark and no persistence, so a page refresh clears it. The built-in sidebar only draws a dot for it; unread-first ordering is this palette's own extension.
+Unread is a Client-side, page-level transient state observed from `api-session/status` falling edges: it has no count, no manual mark and no persistence, so a page refresh clears it. The built-in sidebar only draws a dot for it; unread-first ordering is this palette's own extension. "Needs approval" reads `pendingInteraction` from the same standard prop and matches the host's own check. "Failed" is different: on `0.2.2-rc.5`, `api-session/error` never reaches the status map (it lands in the session-scoped `lastAgentError`), so the palette subscribes with `ctx.remote.$on('api-session/error', ...)` — `remote` is already injected, so there is no manifest change — keeps a page-level transient set, and clears it when `api-session/status` reports `running: true`. A forward-compatible `completionFailed === true` read lights the same badge automatically if the host is upgraded to the split status package.
+
+The official sidebar has no public "expand and scroll to session" service; its reveal state is component-local. Choosing a session therefore uses the host's stable `data-row-key="session:<id>"` anchors (the same shape as the palette's own row keys), clicks `overflow:<workspace>` or a collapsed `workspace:<workspace>` row when the target is hidden, then calls `scrollIntoView({block:'nearest'})` and leaves a 1.6s `data-icp-locate` ring. No CSS Modules hash class is used. A row beyond the host's watermark may still be unreachable; the palette then just opens the session without locating it. See [references/DESIGN.md](references/DESIGN.md) for the source references and boundaries.
 
 While open, the palette owns keyboard input through a native **window capture** listener, so no document-level Escape/IME handler can swallow its keys. Consumed keys are `preventDefault()` + `stopPropagation()` + `stopImmediatePropagation()`; unhandled keys (including `⌘⇧P` / `⌘K`) still bubble to the host shortcuts in the window bubble phase. IME composition keys (`isComposing`, `Process`, `keyCode 229`) are always left alone, and a `focusout` fallback closes the palette when browser UI or a native IME takes focus away without delivering a DOM keydown — one `Esc` is enough. See [references/DESIGN.md](references/DESIGN.md) for the diagnosis behind this.
 
@@ -62,6 +65,7 @@ Then refresh the Web page. `dsh plugin add` reconciles `dsh.profile.bundles` aut
 1. Refresh the page and press `⌘⇧P` (All) or `⌘K` (Sessions).
 2. Type part of a session title (or `mingling` / `ml` for a Chinese title like 「命令」), use `↑`/`↓` (or `Ctrl+K`/`Ctrl+J`) and watch the highlighted row move, then `Enter`; the main view switches to that session. Sessions with an "Unread" badge stay at the top for both the empty and typed query. `Esc` closes on the first press.
 3. Check **Settings → General → Keyboard shortcuts**: `palette.openAll` appears as an editable command and `palette.openSessions` as a fixed action.
+4. Trigger an approval request or an agent error on a session and check the "Needs approval" / "Failed" badges; after choosing a session, its sidebar row is briefly highlighted.
 
 ## Rollback
 
