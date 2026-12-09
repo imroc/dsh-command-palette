@@ -237,6 +237,101 @@ test('pinyin boundaries: empty query, pure ASCII, no-table Hanzi', () => {
   assert.equal(t.scoreRow(row('a', 'mingling', 0), 'mingling'), 5); // pure ASCII stays literal
 });
 
+// ------------------------------------------------------------------ unread
+const statusMap = flags => new Map(Object.entries(flags).map(([id, unread]) =>
+  [id, { running: false, pendingInteraction: null, completionUnread: unread }]));
+const unreadList = {
+  ids: ['u-new', 'u-old', 'r-new', 'r-old', 'blank', 'arch', 'sub'],
+  byId: {
+    'u-new': { displayTitle: 'Unread new', updatedAt: 900 },
+    'u-old': { displayTitle: 'Unread old', updatedAt: 100 },
+    'r-new': { displayTitle: 'Read new', updatedAt: 800 },
+    'r-old': { displayTitle: 'Read old', updatedAt: 50 },
+    blank: { displayTitle: '', updatedAt: 999, blank: true },
+    arch: { displayTitle: 'Archived', updatedAt: 998 },
+    sub: { displayTitle: 'Sub', updatedAt: 997, origin: 'subagent' },
+  },
+};
+const unreadOptions = (extra = {}) => ({
+  archivedSessionIds: ['arch'],
+  currentSessionId: 'r-new',
+  includeSubagents: false,
+  workspaceLabel: () => 'ws',
+  status: statusMap({ 'u-new': true, 'u-old': true, 'r-new': false, blank: true, arch: true, sub: true }),
+  ...extra,
+});
+
+test('orderSessions marks completionUnread, sorts unread first and keeps filters', () => {
+  const rows = t.orderSessions(unreadList, unreadOptions());
+  assert.deepEqual(rows.map(r => r.id), ['u-new', 'u-old', 'r-new', 'r-old']);
+  assert.deepEqual(rows.map(r => r.unread), [true, true, false, false]);
+  assert.equal(rows.find(r => r.id === 'r-new').current, true);
+  // Status entries for excluded rows must not loosen blank/archived/subagent filters.
+  const withSub = t.orderSessions(unreadList, unreadOptions({ includeSubagents: true }));
+  assert.deepEqual(withSub.map(r => r.id), ['sub', 'u-new', 'u-old', 'r-new', 'r-old']);
+  assert.deepEqual(withSub.map(r => r.unread), [true, true, true, false, false]);
+});
+
+test('orderSessions defends against missing, undefined and non-Map status sources', () => {
+  const expected = ['u-new', 'r-new', 'u-old', 'r-old'];
+  for (const status of [undefined, null, {}, { get: null }, new Map(), statusMap({}), 'nope']) {
+    const rows = t.orderSessions(unreadList, unreadOptions({ status }));
+    assert.deepEqual(rows.map(r => r.id), expected);
+    assert.ok(rows.every(r => r.unread === false));
+  }
+});
+
+test('orderSessions counts only a strict completionUnread === true', () => {
+  const status = new Map([
+    ['u-new', { completionUnread: true }],
+    ['u-old', { completionUnread: 1 }],
+    ['r-new', { completionUnread: 'true' }],
+    ['r-old', { completionUnread: true }],
+  ]);
+  const rows = t.orderSessions(unreadList, unreadOptions({ status }));
+  assert.deepEqual(rows.map(r => r.id), ['u-new', 'r-old', 'r-new', 'u-old']);
+  assert.deepEqual(rows.map(r => r.unread), [true, true, false, false]);
+});
+
+test('rankRows agrees with orderSessions for an empty query', () => {
+  const base = t.orderSessions(unreadList, unreadOptions());
+  assert.deepEqual(t.rankRows(base, '', 0).map(r => r.key), base.map(r => r.key));
+  assert.deepEqual(t.rankRows(base, '', 2).map(r => r.key), base.slice(0, 2).map(r => r.key));
+  // Non-session rows have no `unread` field; they join the read partition.
+  const mixed = [row('w', 'Workspace', 990), ...base, row('a', 'Action', 0)];
+  assert.deepEqual(t.rankRows(mixed, '', 0).map(r => r.key), [
+    'session:u-new', 'session:u-old', 'w', 'session:r-new', 'session:r-old', 'a',
+  ]);
+});
+
+test('rankRows keeps unread ahead for a literal/pinyin query, group ranking intact', () => {
+  const rows = [
+    row('lit-read', 'mingling', 800, { unread: false }),
+    row('py-unread', '命令面板', 10, { unread: true }),
+    row('lit-unread', 'mingling project', 20, { unread: true }),
+    row('py-read', '命令', 900, { unread: false }),
+    row('nohit', '无关会话', 999, { unread: false }),
+  ];
+  assert.deepEqual(t.rankRows(rows, 'mingling', 0).map(r => r.key),
+    ['lit-unread', 'py-unread', 'lit-read', 'py-read']);
+  assert.deepEqual(t.rankRows(rows.filter(r => r.unread), 'mingling', 0).map(r => r.key),
+    ['lit-unread', 'py-unread']);
+  assert.deepEqual(t.rankRows(rows.filter(r => !r.unread), 'mingling', 0).map(r => r.key),
+    ['lit-read', 'py-read']);
+  assert.deepEqual(t.rankRows(rows, 'mingling', 3).map(r => r.key),
+    ['lit-unread', 'py-unread', 'lit-read']);
+  // Unread is a partition, not a score bonus: scoring itself is untouched.
+  assert.equal(t.scoreRow(row('x', '命令', 0, { unread: true }), 'mingling'),
+    t.scoreRow(row('x', '命令', 0), 'mingling'));
+});
+
+test('rankRows keeps the unread partition and recency inside a filtered subset', () => {
+  const base = t.orderSessions(unreadList, unreadOptions()).map(r => ({ ...r, title: `Report ${r.title}` }));
+  assert.deepEqual(t.rankRows(base, 'report', 0).map(r => r.id), ['u-new', 'u-old', 'r-new', 'r-old']);
+  assert.deepEqual(t.rankRows(base, 'report', 0).map(r => r.unread), [true, true, false, false]);
+  assert.deepEqual(t.rankRows(base, 'report', 3).map(r => r.id), ['u-new', 'u-old', 'r-new']);
+});
+
 test('rankRows keeps literal > pinyin > filtered, with recency tie-break', () => {
   const rows = [
     row('p1', '命令面板', 100),

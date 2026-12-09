@@ -2,7 +2,7 @@
 
 # dsh-command-palette
 
-A keyboard-first command palette for the DeepSeek Harness Web UI. One overlay to switch sessions by recency, and to search workspaces, files and registered shortcut commands.
+A keyboard-first command palette for the DeepSeek Harness Web UI. One overlay to switch sessions (unread first, then recency), and to search workspaces, files and registered shortcut commands.
 
 ## The problem
 
@@ -12,12 +12,12 @@ The built-in sidebar search is a text field inside the sidebar. It sorts by rece
 
 - `⌘⇧P` opens the palette on **All**; `⌘K` opens it on **Sessions** only (macOS Web/Desktop).
 - Five filters: All / Sessions / Workspaces / Files / Actions. `←` `→` or `Tab` switches the filter, `↑` `↓` moves, `Enter` opens, `Esc` closes.
-- Sessions are ordered by `updatedAt` descending (the Host's durable "last human prompt" time). Blank, archived and subagent sessions are hidden; a footer toggle reveals subagent sessions.
-- Typing filters by title, workspace/project name, path, command id and aliases: prefix, substring and ordered-subsequence scoring, with recency as the tie-break.
+- Sessions with unread completions come first, then `updatedAt` descending (the Host's durable "last human prompt" time). Unread comes from the renderer's `useSessionStatus` standard prop (`completionUnread`, a session-level boolean); rows show an "Unread" badge. Blank, archived and subagent sessions are hidden; a footer toggle reveals subagent sessions.
+- Typing filters by title, workspace/project name, path, command id and aliases: prefix, substring and ordered-subsequence scoring, with recency as the tie-break. Both the default view and search results keep unread sessions in front, without changing the ranking inside either group.
 - Chinese titles are also searchable by pinyin: `mingling` and `ml` both find 「命令」, and `dshml` / `dshmingling` find a mixed title like 「DSH 命令面板」. Latin letters stay as-is, so Chinese/English mixed queries work; pinyin hits rank below every literal hit.
 - Files are looked up through the Host file-reference endpoint for the active session, debounced and cancellable.
 - Actions are read from the live shortcut catalog, so commands registered by other plugins appear automatically.
-- Session rows show a live `running` badge and a compact relative age; light/dark themes follow `--dsw-alias-*` tokens; zh/en copy uses the Client locale service.
+- Session rows show live `running` / "Unread" badges and a compact relative age; light/dark themes follow `--dsw-alias-*` tokens; zh/en copy uses the Client locale service.
 
 ## How it works
 
@@ -26,9 +26,11 @@ A client-only profile plugin. The Host half is an empty `apply()`; the browser h
 1. One editable shortcut command (`ctx.shortcuts.register`) for `⌘⇧P`.
 2. One read-only fixed action (`registerFixed` + `observeFixedInput`) for `⌘K`, because the Web shortcut whitelist rejects a bare `primary+KeyK` binding.
 
-The overlay is registered into `shell.overlay` (a list/root slot, `replaceRisk: none`) and rendered through the renderer's `useDocumentPortal()`. Data comes from `ctx.sessions.list`, `ctx.workspaces.list`, `ctx.shortcuts.catalog` and `ctx.remote.fileReferences.list`; switching uses `ctx.uiWorkspace.openSession/openWorkspace`, `ctx.sidebarRight.openResource` and `ctx.shortcuts.registry.invoke`. No Harness Client package is imported and no DOM is written outside the component.
+The overlay is registered into `shell.overlay` (a list/root slot, `replaceRisk: none`) and rendered through the renderer's `useDocumentPortal()`. Data comes from `ctx.sessions.list`, `ctx.workspaces.list`, `ctx.shortcuts.catalog`, `ctx.remote.fileReferences.list` and the renderer's root-scope standard prop `useSessionStatus(s => s)` (a `Map<SessionId, {running, pendingInteraction, completionUnread}>`); switching uses `ctx.uiWorkspace.openSession/openWorkspace`, `ctx.sidebarRight.openResource` and `ctx.shortcuts.registry.invoke`. No Harness Client package is imported, no new `inject` is needed and no DOM is written outside the component.
 
-Search scoring is local: literal prefix > substring > ordered subsequence on title, detail and keywords, then pinyin full spelling > pinyin initials. Pinyin scores sit strictly between the empty-query recency baseline and the weakest literal tier, so they never displace a literal hit; equal scores fall back to `updatedAt` then key. The built-in tone-less Hanzi → pinyin table is small by design (common session/workspace characters, initials = first letter of each syllable); unknown characters fall back to literal matching. There is no hit highlighting: a pinyin match cannot be aligned character-by-character with the title, so highlighting only literal fragments would be misleading.
+Unread is a Client-side, page-level transient state observed from `api-session/status` falling edges: it has no count, no manual mark and no persistence, so a page refresh clears it. The built-in sidebar only draws a dot for it; unread-first ordering is this palette's own extension.
+
+Search scoring is local: literal prefix > substring > ordered subsequence on title, detail and keywords, then pinyin full spelling > pinyin initials. Pinyin scores sit strictly between the empty-query recency baseline and the weakest literal tier, so they never displace a literal hit; equal scores fall back to `updatedAt` then key. Unread is a first-level partition ahead of the score, not a score bonus, so it cannot be traded off against a high-scoring literal or pinyin hit. The built-in tone-less Hanzi → pinyin table is small by design (common session/workspace characters, initials = first letter of each syllable); unknown characters fall back to literal matching. There is no hit highlighting: a pinyin match cannot be aligned character-by-character with the title, so highlighting only literal fragments would be misleading.
 
 Design decisions and the iteration backlog live in [references/DESIGN.md](references/DESIGN.md).
 
@@ -56,7 +58,7 @@ Then refresh the Web page. `dsh plugin add` reconciles `dsh.profile.bundles` aut
 ## Verify
 
 1. Refresh the page and press `⌘⇧P` (All) or `⌘K` (Sessions).
-2. Type part of a session title (or `mingling` / `ml` for a Chinese title like 「命令」), use `↑`/`↓` (or `Ctrl+K`/`Ctrl+J`) and `Enter`; the main view switches to that session. `Esc` closes.
+2. Type part of a session title (or `mingling` / `ml` for a Chinese title like 「命令」), use `↑`/`↓` (or `Ctrl+K`/`Ctrl+J`) and `Enter`; the main view switches to that session. Sessions with an "Unread" badge stay at the top for both the empty and typed query. `Esc` closes.
 3. Check **Settings → General → Keyboard shortcuts**: `palette.openAll` appears as an editable command and `palette.openSessions` as a fixed action.
 
 ## Rollback

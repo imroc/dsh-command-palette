@@ -23,6 +23,10 @@
 - 文件走 `ctx.remote.fileReferences.list(sessionId, query, signal)`，返回 `{path, kind}`；打开用 `ctx.sidebarRight.openResource('dsh-resource://file/session/<id>/<path>')`。
 - 名称过滤不能用 `sessions.search`：它搜消息正文且有界（20 条），某些部署还没开索引。这里做纯本地的 fold + 前缀/子串/子序列打分，recency 兜底。
 - 拼音档（2026-12-09 实现）：`lib/client.js` 内一张约 326 字、无声调的「汉字 → 全拼」表（多音字只取标题场景常见读音，如 `调=tiao`、`行=xing`、`重=zhong`），首字母取音节首字母。纯函数 `pinyinForms(text)` 把 `fold` 后的文本转成「全拼串 + 首字母串」：表内汉字展开成音节、ASCII 字母/数字原样保留（所以「DSH 命令面板」→ `dshminglingmianban` / `dshmlmb`）、表外汉字插入 `#` 屏障防止跨未知字拼接，其余标点空白丢弃；返回值里的 `hanzi` 是表内汉字数，`hanzi === 0` 的字段不进拼音档，避免纯 ASCII 路径/命令 id 被模糊子序列误捞。`pinyinScore(row, query)` 先按字面查询、再按查询自身的罗马化串（`面版` → `mianban`，查询含表外汉字则不启用）分别打 title/detail/keywords 的罗马化形式；`pinyinFormScore` 六档为全拼前缀 1.09 > 全拼子串 1.08 > 全拼子序列 1.06 > 首字母前缀 1.05 > 首字母子串 1.04 > 首字母子序列 1.01（含微小位置/间隔权重），全拼子序列要求查询 ≥3 字母、首字母子序列 ≥2，压住两字母噪声。字面最低档是 keywords 子序列 1.1、空查询 recency 基线是 1，因此拼音档严格夹在 `(1, 1.1)`：`scoreRow` 在 `best >= 1.1` 时直接返回字面分，否则取 `max(best, pinyinScore)`；`rankRows` 的负分过滤、recency 与 key 稳定兜底、limit 语义完全不变。不引入命中高亮：`ml` 对应标题里的「命」「令」两个汉字，跨脚本映射无法与字面片段逐字符对齐，按字面高亮会误导用户，所以本期保持无高亮、渲染与打分口径不存在不一致。选轻量表而非 vendored MIT 引擎：client half 是单文件 `__ModuleLoader__` closure factory、不新增源文件，面板只搜标题/工作区名这类短文本，不需要多音字消歧与分词；326 字表约 2 KB、零依赖、无构建步骤，表外字用屏障降级回字面匹配，误召回面比大字典更可控。
+- 未读优先排序（2026-12-09 实现）：本插件声明的 `dsh.engines.dsh >= 0.2.2-rc.5` 口径下，官方「未读」是会话级布尔 `completionUnread`，由 `dsh-client-ui-session` 的 `UiSession` 用一个 `Set<SessionId>` 维护——监听 `api-session/status` 的 `running: true → false` 下降沿、排除主视图会话后写入，`publishStatus()` 投影成 `Map<SessionId, {running, pendingInteraction, completionUnread}>`，再由 `ctx.slots.provideRoot({hooks:{...sessionStatus}})` 发布 root hook，renderer 把它绑定成 `shell.overlay` 组件的标准 prop `useSessionStatus(s => s)`。面板在 `Palette` 里防御式读它（`typeof props.useSessionStatus === 'function' ? ... : new Map()`），经 `actions.buildRows` 传给 `orderSessions`，每行取 `status.get(id)?.completionUnread === true` 严格判真得到布尔 `unread`；`ctx.sessions.list.getSnapshot().byId[id]` 里没有任何未读字段，故不能从列表快照推导。这是页面级瞬态：刷新即清、无计数/mark/失败态、不跨设备共享；`reconcileStatus()` 会清掉主视图会话，`uiWorkspace.openSession()` 打开后即闭合「点开即已读」，面板不需要自己调任何 mark。因为走的是标准 prop，本次零 `package.json` / `cordis.patch.yml` 变更、零新增 `inject`。
+- 排序口径：`orderSessions` 的 `rows.sort` 与 `rankRows` 的比较器都把 `unread` 作为**第一层分区**（`unread` 优先 → `updatedAt` 降序 → key 字典序；有查询时分区之后才是 score → `updatedAt` → key），所以空查询（⌘K 默认视图）与有查询都生效，组内排名、negative 过滤与 limit 语义不变；只改 `orderSessions` 会被 `rankRows` 的 score 重排冲掉，只改 `rankRows` 则基础顺序与单测口径不一致。**不做分数加成**：未读与「字面前缀 > 子串 > 子序列 > 拼音全拼/首字母」不是同一量纲，加成会让长标题高分已读会话压过未读，也会破坏拼音档严格夹在 `(1, 1.1)` 的设计。比较器首层用 `=== true` 归一（非会话行没有 `unread` 字段），否则 `undefined` 与 `false` 被当成两个分区会造成比较器不传递。blank/归档/subagent 的既有过滤不因未读放宽，`current` 行也无特殊处理。
+- 版本漂移与取舍：master（0.2.3-alpha.4 方向）把状态拆到 `dsh-client-ui-session-status`，改成 Host 权威阅读记录 `SessionReadState`（`completedTurn` / `readTurn` / `manualUnread` / `failed`）、`sessionStatus/mark|follow` Remote、`completionFailed`、`ctx.uiSession.sessionStatus.mark()` 与 `status.unread` 文案；rc.5 是 `status.completed`（「已完成」）、无菜单/快捷键标记、无 `sessionStatus` Remote。字段名 `completionUnread` 未漂移，所以按 rc.5 写的读法在两者都能跑，但**严禁按 master 的拆包 / mark / failed 写码**；`dsh.engines.dsh >=0.2.2-rc.5` 允许未来升级，届时若想要持久阅读记录，需按能力探测（如 `typeof status.mark === 'function'`）加兼容分支。官方侧栏只用 `completionUnread` 画 `StateDot`（`state=done` 绿点）、不按未读排序，因此「未读优先」是面板主动扩展而非对齐官方行为。
+- 视觉标识：未读行加 `badge.unread`（「未读」/「Unread」）徽标，圆点复用 `icp-dot` 并用 `--dsw-alias-state-success-primary` 与官方 `done` 状态点同色；文案走面板自己的 `NS` 字典中英同步，不读官方 locale（rc.5 的 `status.completed` 语义不同）。徽标独立于 `running`/`current` 链，不遮住「工作中」；rc.5 里运行中会话的 `completionUnread` 已被清除，两者同时出现只是防御性情况。
 
 ## UI
 
@@ -48,9 +52,9 @@ v0.1.1 修好面板后，用户反馈 ↑↓ 不能选、Esc 不能退出，而�
 
 ## 迭代清单（按优先级）
 
-拼音/中英混拼搜索已完成（2026-12-09），采用自己写的轻量全拼/首字母表而非 vendored 引擎，机制与取舍见「数据与排序」。
+拼音/中英混拼搜索（2026-12-09）与未读优先排序（2026-12-09）均已完成，机制与取舍见「数据与排序」。
 
-1. 更多状态徽标（待批准 / 已完成 / 出错），接 `useSessionStatus` 与 `api-session/error`。
+1. 更多状态徽标（待批准 / 出错），接 `useSessionStatus` 的 `pendingInteraction` 与 `api-session/error`；`completionFailed` 要等宿主升到 master 口径才有，届时按能力探测复核。
 2. 侧栏定位高亮（选中会话后展开所属工作区并滚动到行）。
 3. 最近打开文件、文件分类的空态与项目徽标。
 4. Windows / Linux 默认键位（需避开各自浏览器保留键）。
