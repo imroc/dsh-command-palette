@@ -53,7 +53,7 @@ dsh plugin --profile web add "@imrocchan/dsh-command-palette@link:/path/to/dsh-c
 ## 验证
 
 1. 刷新页面，按 `⌘⇧P`（全部）或 `⌘K`（仅会话）。
-2. 输入会话标题的一部分，`↑`/`↓` 选择、`Enter` 打开，主视图切到该会话。
+2. 输入会话标题的一部分，`↑`/`↓`（或 `Ctrl+K` / `Ctrl+J`）选择、`Enter` 打开，主视图切到该会话；`Esc` 关闭。
 3. 到「设置 → 通用 → 快捷键」看：`palette.openAll` 是可改键命令，`palette.openSessions` 是固定动作。
 
 ## 回滚

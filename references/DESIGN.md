@@ -37,6 +37,14 @@ v0.1.0 装机后用户按 `⌘⇧P` / `⌘K` 无任何反应。逐层排查（�
 - 修法（v0.1.1）：`inject` 同时透传一个普通成员 `paletteStore: store`，组件读 `props.paletteStore || props.hooks?.palette`，继续用 `useSyncExternalStore(store.subscribe, store.getSnapshot)`；既保留官方 hooks 约定，又不依赖 selector hook 语义。
 - 复验：刷新后 occupant `active:true`；`registry.invoke` 后面板出现（50 行、5 分类、中文 placeholder）、`Escape` 关闭；用户 mac 标签用 BrowserSkill 派发 `Meta+Shift+P`（面板打开、分类「全部」）与 `Meta+K`（切到「会话」）都通过。**注意**：BrowserSkill 的 `press` 是 CDP 派发到渲染器，会绕过浏览器 UI 对 `⌘K` 的拦截；Chrome/Safari 里 `⌘K` 默认聚焦地址栏，真人按键能否送达仍需实机确认（官方 Web 白名单禁裸 `primary+KeyK` 就是这个原因）。
 
+## 键盘：统一走 document capture 原生监听（v0.1.2）
+
+v0.1.1 修好面板后，用户反馈 ↑↓ 不能选、Esc 不能退出，而唤出快捷键正常。根因不在快捷键注册，而在**面板内键盘事件的接收路径不稳定**：v0.1.0/0.1.1 把 handler 挂在 `<Portal onKeyDownCapture>`（官方 `createDocumentPortal` 用 `doc.addEventListener('keydown', ..., capture)`，收的是原生事件）或 React 合成 `onKeyDown`（组件挂在 `shell.overlay` 内时），二选一取决于 `props.useDocumentPortal` 是否可用；实测 mac Web profile 下其中一条静默失效。
+
+修法：不再依赖 Portal / React 事件委托，把键盘决策抽成纯函数 `paletteKey(event, info)`，面板打开时用 `useEffect` 在 `document` 上注册 **capture 阶段原生 keydown 监听**，关闭即卸载。被消费的事件 `preventDefault()` + `stopPropagation()` ⇒ 面板打开时独占输入，也顺带挡住官方 `installKeyboard` 的 window bubble 监听重复触发。未消费的键（含 ⌘⇧P / ⌘K）继续冒泡给官方 shortcuts，实现「再按一次关闭 / 切分类」。
+
+同批加入 `Ctrl+K`（上）/ `Ctrl+J`（下）——vim 键位党习惯；只认 `ctrlKey && !meta && !alt && !shift`，不与 ⌘K 冲突，IME composition 与 `defaultPrevented` 一律放行。`paletteKey` 暴露在 `__test` 上，`node --test` 13/13 覆盖方向键、Esc、Enter、Ctrl+K/J、普通输入与 ←→ 边界切分类。
+
 ## 迭代清单（按优先级）
 
 1. 拼音/中英混拼搜索（可 vendored 一个 MIT 引擎，或自己写轻量首字母表）。

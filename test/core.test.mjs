@@ -93,3 +93,70 @@ test('relativeTime renders compact ages', () => {
   assert.equal(t.relativeTime(now - 3 * 86_400_000, now), '3d');
   assert.equal(t.relativeTime(0, now), '');
 });
+
+const keyInfo = (overrides = {}) => {
+  const calls = { active: [], close: 0, choose: [], filter: [] };
+  const info = {
+    visible: [{ key: 'a' }, { key: 'b' }, { key: 'c' }],
+    active: 0,
+    close: () => { calls.close++; },
+    choose: row => calls.choose.push(row && row.key),
+    cycleFilter: delta => calls.filter.push(delta),
+    setActive: fn => calls.active.push(fn(0)),
+    input: null,
+    ...overrides,
+  };
+  const event = (key, extra = {}) => {
+    const e = {
+      key, isComposing: false, defaultPrevented: false,
+      ctrlKey: false, metaKey: false, altKey: false, shiftKey: false,
+      prevented: 0, stopped: 0,
+      preventDefault() { this.prevented++; },
+      stopPropagation() { this.stopped++; },
+      ...extra,
+    };
+    return e;
+  };
+  return { info, calls, event };
+};
+
+test('paletteKey: arrows, Escape and Enter', () => {
+  const { info, calls, event } = keyInfo();
+  assert.equal(t.paletteKey(event('ArrowDown'), info), true);
+  assert.equal(t.paletteKey(event('ArrowUp'), info), true);
+  assert.deepEqual(calls.active, [1, 2]);
+  const esc = event('Escape');
+  assert.equal(t.paletteKey(esc, info), true);
+  assert.equal(calls.close, 1);
+  assert.ok(esc.prevented > 0 && esc.stopped > 0);
+  assert.equal(t.paletteKey(event('Enter'), info), true);
+  assert.deepEqual(calls.choose, ['a']);
+});
+
+test('paletteKey: Ctrl+K up / Ctrl+J down (vim)', () => {
+  const { info, calls, event } = keyInfo();
+  assert.equal(t.paletteKey(event('k', { ctrlKey: true }), info), true);
+  assert.equal(t.paletteKey(event('j', { ctrlKey: true }), info), true);
+  assert.deepEqual(calls.active, [2, 1]);
+  // Meta+K is the Cmd+K launcher, not a palette-internal move.
+  assert.equal(t.paletteKey(event('k', { metaKey: true }), info), false);
+  assert.equal(t.paletteKey(event('j', { metaKey: true, ctrlKey: true }), info), false);
+});
+
+test('paletteKey: plain typing and IME are never consumed', () => {
+  const { info, calls, event } = keyInfo();
+  assert.equal(t.paletteKey(event('a'), info), false);
+  assert.equal(t.paletteKey(event('ArrowDown', { isComposing: true }), info), false);
+  assert.equal(t.paletteKey(event('Escape', { defaultPrevented: true }), info), false);
+  assert.deepEqual(calls.active, []);
+  assert.equal(calls.close, 0);
+});
+
+test('paletteKey: left/right switch filters only at caret edges', () => {
+  const { info, calls, event } = keyInfo({ input: { selectionStart: 0, value: 'abc' } });
+  assert.equal(t.paletteKey(event('ArrowLeft'), info), true);
+  assert.deepEqual(calls.filter, [-1]);
+  assert.equal(t.paletteKey(event('ArrowRight'), info), false);
+  assert.equal(t.paletteKey(event('Tab', { shiftKey: true }), info), true);
+  assert.deepEqual(calls.filter, [-1, -1]);
+});

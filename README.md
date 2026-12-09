@@ -53,7 +53,7 @@ Then refresh the Web page. `dsh plugin add` reconciles `dsh.profile.bundles` aut
 ## Verify
 
 1. Refresh the page and press `⌘⇧P` (All) or `⌘K` (Sessions).
-2. Type part of a session title, use `↑`/`↓` and `Enter`; the main view switches to that session.
+2. Type part of a session title, use `↑`/`↓` (or `Ctrl+K`/`Ctrl+J`) and `Enter`; the main view switches to that session. `Esc` closes.
 3. Check **Settings → General → Keyboard shortcuts**: `palette.openAll` appears as an editable command and `palette.openSessions` as a fixed action.
 
 ## Rollback
