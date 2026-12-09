@@ -22,6 +22,7 @@
 - `ctx.shortcuts.catalog.getSnapshot()` 提供动作（label/keys/aliases/issue/conflicts），执行走 `ctx.shortcuts.registry.invoke(id, context)`——这是装机版服务实例上的实现细节，**不是公开 `Shortcuts` 接口**，升级宿主后要复核。
 - 文件走 `ctx.remote.fileReferences.list(sessionId, query, signal)`，返回 `{path, kind}`；打开用 `ctx.sidebarRight.openResource('dsh-resource://file/session/<id>/<path>')`。
 - 名称过滤不能用 `sessions.search`：它搜消息正文且有界（20 条），某些部署还没开索引。这里做纯本地的 fold + 前缀/子串/子序列打分，recency 兜底。
+- 拼音档（2026-12-09 实现）：`lib/client.js` 内一张约 326 字、无声调的「汉字 → 全拼」表（多音字只取标题场景常见读音，如 `调=tiao`、`行=xing`、`重=zhong`），首字母取音节首字母。纯函数 `pinyinForms(text)` 把 `fold` 后的文本转成「全拼串 + 首字母串」：表内汉字展开成音节、ASCII 字母/数字原样保留（所以「DSH 命令面板」→ `dshminglingmianban` / `dshmlmb`）、表外汉字插入 `#` 屏障防止跨未知字拼接，其余标点空白丢弃；返回值里的 `hanzi` 是表内汉字数，`hanzi === 0` 的字段不进拼音档，避免纯 ASCII 路径/命令 id 被模糊子序列误捞。`pinyinScore(row, query)` 先按字面查询、再按查询自身的罗马化串（`面版` → `mianban`，查询含表外汉字则不启用）分别打 title/detail/keywords 的罗马化形式；`pinyinFormScore` 六档为全拼前缀 1.09 > 全拼子串 1.08 > 全拼子序列 1.06 > 首字母前缀 1.05 > 首字母子串 1.04 > 首字母子序列 1.01（含微小位置/间隔权重），全拼子序列要求查询 ≥3 字母、首字母子序列 ≥2，压住两字母噪声。字面最低档是 keywords 子序列 1.1、空查询 recency 基线是 1，因此拼音档严格夹在 `(1, 1.1)`：`scoreRow` 在 `best >= 1.1` 时直接返回字面分，否则取 `max(best, pinyinScore)`；`rankRows` 的负分过滤、recency 与 key 稳定兜底、limit 语义完全不变。不引入命中高亮：`ml` 对应标题里的「命」「令」两个汉字，跨脚本映射无法与字面片段逐字符对齐，按字面高亮会误导用户，所以本期保持无高亮、渲染与打分口径不存在不一致。选轻量表而非 vendored MIT 引擎：client half 是单文件 `__ModuleLoader__` closure factory、不新增源文件，面板只搜标题/工作区名这类短文本，不需要多音字消歧与分词；326 字表约 2 KB、零依赖、无构建步骤，表外字用屏障降级回字面匹配，误召回面比大字典更可控。
 
 ## UI
 
@@ -47,9 +48,10 @@ v0.1.1 修好面板后，用户反馈 ↑↓ 不能选、Esc 不能退出，而�
 
 ## 迭代清单（按优先级）
 
-1. 拼音/中英混拼搜索（可 vendored 一个 MIT 引擎，或自己写轻量首字母表）。
-2. 更多状态徽标（待批准 / 已完成 / 出错），接 `useSessionStatus` 与 `api-session/error`。
-3. 侧栏定位高亮（选中会话后展开所属工作区并滚动到行）。
-4. 最近打开文件、文件分类的空态与项目徽标。
-5. Windows / Linux 默认键位（需避开各自浏览器保留键）。
-6. 更多分类入口（设置分区、插件页、技能）。
+拼音/中英混拼搜索已完成（2026-12-09），采用自己写的轻量全拼/首字母表而非 vendored 引擎，机制与取舍见「数据与排序」。
+
+1. 更多状态徽标（待批准 / 已完成 / 出错），接 `useSessionStatus` 与 `api-session/error`。
+2. 侧栏定位高亮（选中会话后展开所属工作区并滚动到行）。
+3. 最近打开文件、文件分类的空态与项目徽标。
+4. Windows / Linux 默认键位（需避开各自浏览器保留键）。
+5. 更多分类入口（设置分区、插件页、技能）。

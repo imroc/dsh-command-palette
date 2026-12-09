@@ -160,3 +160,91 @@ test('paletteKey: left/right switch filters only at caret edges', () => {
   assert.equal(t.paletteKey(event('Tab', { shiftKey: true }), info), true);
   assert.deepEqual(calls.filter, [-1, -1]);
 });
+
+// ------------------------------------------------------------------ pinyin
+test('pinyinForms yields full spelling, initials and mixed-script forms', () => {
+  assert.deepEqual(t.pinyinForms('命令'), { full: 'mingling', initials: 'ml', hanzi: 2 });
+  assert.deepEqual(t.pinyinForms('DSH 命令面板'), { full: 'dshminglingmianban', initials: 'dshmlmb', hanzi: 4 });
+  // NFKC + lowercase + punctuation removal happens before romanization.
+  assert.deepEqual(t.pinyinForms('  ＤＳＨ－命令 '), { full: 'dshmingling', initials: 'dshml', hanzi: 2 });
+  assert.deepEqual(t.pinyinForms('plain ascii'), { full: 'plainascii', initials: 'plainascii', hanzi: 0 });
+  // An unknown Hanzi is a barrier, not a silent gap that could bridge a match.
+  assert.deepEqual(t.pinyinForms('龘命令'), { full: '#mingling', initials: '#ml', hanzi: 2 });
+});
+
+test('pinyin table is a small, tone-less, single-reading map', () => {
+  const keys = Object.keys(t.pinyinTable);
+  assert.ok(keys.length > 200 && keys.length < 400);
+  assert.ok(keys.every(key => /^[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]$/u.test(key)));
+  assert.ok(keys.every(key => /^[a-z]+$/.test(t.pinyinTable[key])));
+  assert.equal(t.pinyinTable['命'], 'ming');
+  assert.equal(t.pinyinTable['令'], 'ling');
+});
+
+test('pinyin full-spelling hits stay between the recency baseline and literal hits', () => {
+  const target = row('p', '命令', 999);
+  const full = t.scoreRow(target, 'mingling');
+  assert.ok(full > 1 && full < 1.1);
+  assert.equal(t.pinyinScore(target, 'mingling'), full);
+  // The weakest literal tier is a keywords subsequence at 1.1; pinyin never wins.
+  assert.ok(t.scoreRow(row('l', 'mingling', 1), 'mingling') > full);
+  assert.ok(t.scoreRow(target, '命令') > full);
+  assert.ok(full > t.scoreRow(target, ''));
+});
+
+test('pinyin initials hits rank below full-spelling hits', () => {
+  const forms = t.pinyinForms('命令');
+  assert.equal(t.pinyinFormScore('mingling', forms), 1.09);
+  assert.equal(t.pinyinFormScore('ml', forms), 1.05);
+  const target = row('p', '命令', 0);
+  assert.ok(t.scoreRow(target, 'ml') > 1 && t.scoreRow(target, 'ml') < 1.1);
+  assert.ok(t.scoreRow(target, 'mingling') > t.scoreRow(target, 'ml'));
+  assert.ok(t.rankRows([target], 'ml', 0).map(r => r.key).includes('p'));
+});
+
+test('pinyin matches mixed Chinese/English titles and queries', () => {
+  const target = row('m', 'DSH 命令面板', 0);
+  assert.ok(t.scoreRow(target, 'dshml') > 1);
+  assert.ok(t.scoreRow(target, 'dshmingling') > 1);
+  assert.equal(t.scoreRow(target, 'dsh'), 5); // literal prefix still wins
+  assert.ok(t.pinyinScore(target, 'dsh') > 1); // ...and the pinyin path also hits
+  // The query itself is romanized, so a Chinese+pinyin query can match too.
+  assert.ok(t.scoreRow(row('q', '命令 DSH 调试', 0), '命令dsh') > 1);
+  // Same-syllable character in the query still reaches the romanized form.
+  assert.ok(t.scoreRow(row('h', '命令面板', 0), '面版') > 1);
+});
+
+test('pinyin tier also covers detail and keywords fields', () => {
+  assert.ok(t.scoreRow(row('d', 'Session', 0, { detail: '命令面板' }), 'mingling') > 1);
+  assert.ok(t.scoreRow(row('k', 'Session', 0, { keywords: '命令面板' }), 'ml') > 1);
+});
+
+test('pinyin negative cases: order, unknown letters and ASCII-only fields', () => {
+  const target = row('p', '命令面板', 0);
+  assert.equal(t.pinyinScore(target, 'lingming'), -1); // reversed syllables
+  assert.equal(t.pinyinScore(target, 'zzzz'), -1);
+  assert.equal(t.scoreRow(target, 'zzzz'), -1);
+  assert.equal(t.pinyinScore(row('a', 'plain ascii', 0), 'ml'), -1);
+  assert.equal(t.pinyinScore(row('a', '命令面板', 0), '#'), -1); // barrier in query
+});
+
+test('pinyin boundaries: empty query, pure ASCII, no-table Hanzi', () => {
+  assert.equal(t.pinyinScore(row('a', '命令', 0), ''), -1);
+  assert.equal(t.scoreRow(row('a', '命令', 0), ''), 1); // recency baseline unchanged
+  assert.deepEqual(t.pinyinForms('龘'), { full: '#', initials: '#', hanzi: 0 });
+  assert.equal(t.pinyinScore(row('a', '龘', 0), 'mingling'), -1);
+  assert.equal(t.scoreRow(row('a', '龘', 0), 'mingling'), -1);
+  assert.equal(t.scoreRow(row('a', 'mingling', 0), 'mingling'), 5); // pure ASCII stays literal
+});
+
+test('rankRows keeps literal > pinyin > filtered, with recency tie-break', () => {
+  const rows = [
+    row('p1', '命令面板', 100),
+    row('l', 'mingling', 1),
+    row('p2', '命令', 900),
+    row('n', '无关会话', 500),
+  ];
+  assert.deepEqual(t.rankRows(rows, 'mingling', 0).map(r => r.key), ['l', 'p2', 'p1']);
+  assert.deepEqual(t.rankRows(rows, 'mingling', 2).map(r => r.key), ['l', 'p2']);
+  assert.deepEqual(t.rankRows(rows, '', 0).map(r => r.key), ['p2', 'n', 'p1', 'l']);
+});
