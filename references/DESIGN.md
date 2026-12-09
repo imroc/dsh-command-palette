@@ -142,6 +142,12 @@ v0.1.1 修好面板后，用户反馈 ↑↓ 不能选、Esc 不能退出，而�
 
 修法（零 manifest / inject 变更）：①把 `state.open` 加进重置 effect 的依赖，打开动作本身即 `setActive(nextActiveOnOpen())` 回到 0；②打开的 effect 里置 `hoverLock.current = true`，行的 `onMouseEnter` 经 `allowHoverSelection(locked)` 判定，`.icp-layer` 的 `onMouseMove` 在真人移动鼠标后解锁，挡掉面板出现时的合成 hover 且不损害正常悬停。两纯函数暴露 `__test`，新增 1 测，**58/58 全绿**（原 57 无回归）。边界：本轮只跑了 `node --check` / `node --test` 与源码级推演，未做内嵌浏览器 DOM 复跑，也未做 mac 真人按键验收。
 
+## 状态徽标胶囊不随选中态漂移（v0.1.12）
+
+用户截图反馈「● 工作中」状态展示没对齐：选中行出现白色圆角胶囊，上下两行只有裸文字。根因与 v0.1.5 的选中行背景是同一类坑——`.icp-badge` 的 `background:var(--dsw-alias-bg-layer-1)` 在浅色主题下与面板的 `--dsw-alias-bg-layer-2` 同为 `#fff`（官方主题 `dsh-client-ui-theme/src/styles/base.css` 里 layer-1/2/3 浅色主题全部指向 `--dsw-static-neutral-bluish-00`），胶囊底色隐形；而选中行有 `--dsw-alias-interactive-bg-hover-accent`（`#26314824`）淡蓝灰底，白色胶囊突然显形，于是「只有选中行有徽标胶囊」，状态列看起来不齐。深色主题下 layer-1/2/3 各不相同，问题不出现。
+
+修法（零 manifest / inject 变更）：徽标改为 `background:transparent` + `border:1px solid var(--dsw-alias-border-l1)`（浅色 `#0000000a`、深色 `#ffffff0f`，与 `.icp-esc` 徽标同款细边框），`padding:3px 10px` → `2px 9px` 补上 1px 边框让外尺寸基本不变，并加 `line-height:18px` / `box-sizing:border-box` 稳住高度。所有行都有同样的胶囊轮廓，选中行不再特殊；圆点与颜色仍按 `data-tone` 区分状态。`CSS` 暴露 `__test` 并新增 1 测钉住「不得再用 layer 背景」，**59/59 全绿**（原 58 无回归）。边界：本轮只跑 `node --check` / `node --test` 与源码级推演，未做内嵌浏览器 CSSOM 复跑、也未做 mac 真人验收。
+
 ## 迭代清单（按优先级）
 
 拼音/中英混拼搜索（2026-12-09）、未读优先排序（2026-12-09）、状态徽标与侧栏定位高亮（2026-12-09，v0.1.6）均已完成，机制与取舍见「数据与排序」及上面两节。

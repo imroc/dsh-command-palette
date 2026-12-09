@@ -690,6 +690,18 @@ test('the fixed ⌘K action is advertised only on macOS', () => {
   assert.equal(t.fixedShortcutAvailable(undefined), false);
 });
 
+test('badge capsule uses a theme-stable border, not the invisible layer background', () => {
+  // In the light theme layer-1/2/3 are all #fff (same as the panel), so a
+  // background-colored pill vanished on normal rows and appeared only on the
+  // selected row's accent background, making the status column look misaligned.
+  const rule = t.CSS.split('\n').find(line => line.startsWith('.icp-badge{'));
+  assert.ok(rule, 'icp-badge rule exists');
+  assert.ok(rule.includes('border:1px solid var(--dsw-alias-border-l1)'));
+  assert.ok(rule.includes('background:transparent'));
+  assert.ok(!rule.includes('background:var(--dsw-alias-bg-layer-1)'));
+  assert.ok(t.CSS.includes('.icp-badge[data-tone=project]'));
+});
+
 test('opening always starts at the first row and ignores the initial hover', () => {
   // The Palette stays mounted while closed (returns null, not unmounted), so
   // active must reset on open — not only on query/filter/row-count changes —
