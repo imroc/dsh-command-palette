@@ -101,7 +101,7 @@ v0.1.1 修好面板后，用户反馈 ↑↓ 不能选、Esc 不能退出，而�
 
 修法：不再依赖 Portal / React 事件委托，把键盘决策抽成纯函数 `paletteKey(event, info)`，面板打开时用 `useEffect` 在 `document` 上注册 **capture 阶段原生 keydown 监听**，关闭即卸载。被消费的事件 `preventDefault()` + `stopPropagation()` ⇒ 面板打开时独占输入，也顺带挡住官方 `installKeyboard` 的 window bubble 监听重复触发。未消费的键（含 ⌘⇧P / ⌘K）继续冒泡给官方 shortcuts，实现「再按一次关闭 / 切分类」。
 
-同批加入 `Ctrl+K`（上）/ `Ctrl+J`（下）——vim 键位党习惯；只认 `ctrlKey && !meta && !alt && !shift`，不与 ⌘K 冲突，IME composition 与 `defaultPrevented` 一律放行。`paletteKey` 暴露在 `__test` 上，`node --test` 13/13 覆盖方向键、Esc、Enter、Ctrl+K/J、普通输入与 ←→ 边界切分类。**v0.1.5 已把监听上移到 window capture、去掉 `defaultPrevented` 放行并加宽 composition guard**，见下一节；本节保留作为演进历史。
+同批加入 `Ctrl+K`（上）/ `Ctrl+J`（下）——沿用常见的上下移动组合键习惯；只认 `ctrlKey && !meta && !alt && !shift`，不与 ⌘K 冲突，IME composition 与 `defaultPrevented` 一律放行。`paletteKey` 暴露在 `__test` 上，`node --test` 13/13 覆盖方向键、Esc、Enter、Ctrl+K/J、普通输入与 ←→ 边界切分类。**v0.1.5 已把监听上移到 window capture、去掉 `defaultPrevented` 放行并加宽 composition guard**，见下一节；本节保留作为演进历史。
 
 ## 键盘：window capture + 一次 Esc 兜底（v0.1.5）
 
@@ -129,6 +129,12 @@ v0.1.1 修好面板后，用户反馈 ↑↓ 不能选、Esc 不能退出，而�
 内嵌浏览器（`platform=linux`）实证：刷新后 `palette.openAll` 的 catalog 行为 `binding:{code:'Comma',modifiers:['control','shift']}`、`keys:['Ctrl','Shift',',']`、`aria:'Control+Shift+,'`、`issue:null`、`conflicts:[]`、`modified:false`；`fixedCatalog` 已无 `palette.openSessions`（12 → 11）；合成 `Ctrl+Shift+,` 的 `defaultPrevented=true` 且面板打开 50 行，再按一次 toggle 关闭；「设置 → 快捷键」里「打开命令面板」显示 `Ctrl Shift ,` 并带「修改打开命令面板快捷键」按钮（可改键契约）；F-12 序列（ArrowDown 0→1、Ctrl+K 1→0、Ctrl+J 0→1、一次 Escape 关闭）不回归；所有弹层与面板均已还原（residual 0）。
 
 边界（别误当已解决）：内嵌浏览器只能真机验 `web:linux` 档，`web:windows` 档只经同一份运行时 `definitions()` 的六档预检（官方 `register` 本身就是全平台校验，注册期冲突风险已排除），**未在 Windows 真机浏览器验收**；合成 `KeyboardEvent` / CDP 派发只能验 DOM 语义与 dispatch 链路，`Ctrl+Shift+,` 是否被某个 Linux/Windows 浏览器的扩展或系统快捷键截走、mac 的 ⌘K 是否被 Chrome/Safari 浏览器级拦截、首次 Esc 是 input blur 还是 IME 组合取消，仍需真人按键采样。白名单源码注释也写明「admission does not guarantee browser or system delivery」。
+
+## 底栏提示与 Ctrl+H/L 切分类（v0.1.10）
+
+用户反馈底栏「↑ ↓ 选择 / Ctrl+K Ctrl+J vim 上下 / ↵ 打开 / ← → 切换分类 / Esc 关闭」太啰嗦：方向键这类单键常识不必提示、不要出现 vim 字样，并希望补 `Ctrl+H` / `Ctrl+L` 切分类。实现：底栏只保留两组组合键提示（`Ctrl+K` / `Ctrl+J` + `footer.up`，`Ctrl+H` / `Ctrl+L` + `footer.filter`），删掉 `footer.vim` / `footer.open` / `footer.close` 三个字典键与对应的 ↑↓ / ↵ / ←→ / Esc 键帽；方向键、Enter、Esc、Tab 的键盘语义一字不动，只是不再提示（输入框右侧既有的 `.icp-esc` 徽标属于输入控件、不在这条提示里，也未改动）。`paletteKey` 在 `Tab` 分支后加 `ctrl && lower === 'h'` → `cycleFilter(-1)`、`ctrl && lower === 'l'` → `cycleFilter(1)`，复用已有的 `ctrl` 判据（`ctrlKey && !metaKey && !altKey && !shiftKey`），与 Ctrl+K/J 同口径；新增 1 测覆盖双向与 Meta/Shift/裸键放行，同时把测试标题里的 vim 字样去掉，**57/57 全绿**。
+
+内嵌浏览器（platform linux）实证：刷新后合成 `Ctrl+Shift+,` 打开面板，底栏 `.icp-key` 只剩 `Ctrl+K` / `Ctrl+J` / `Ctrl+H` / `Ctrl+L` 四个、文案无 vim；合成 `Ctrl+L` 使 `.icp-filter[data-active=true]` 从「全部」到「会话」，`Ctrl+H` 回到「全部」，两次都 `defaultPrevented=true`；Escape 一次关闭，弹层 / 面板 / 状态全部还原（residual 0）。合成事件只能验 DOM 语义，不是真人验收。
 
 ## 迭代清单（按优先级）
 

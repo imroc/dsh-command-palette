@@ -134,7 +134,7 @@ test('paletteKey: arrows, Escape and Enter', () => {
   assert.deepEqual(calls.choose, ['a']);
 });
 
-test('paletteKey: Ctrl+K up / Ctrl+J down (vim)', () => {
+test('paletteKey: Ctrl+K up / Ctrl+J down', () => {
   const { info, calls, event } = keyInfo();
   assert.equal(t.paletteKey(event('k', { ctrlKey: true }), info), true);
   assert.equal(t.paletteKey(event('j', { ctrlKey: true }), info), true);
@@ -142,6 +142,18 @@ test('paletteKey: Ctrl+K up / Ctrl+J down (vim)', () => {
   // Meta+K is the Cmd+K launcher, not a palette-internal move.
   assert.equal(t.paletteKey(event('k', { metaKey: true }), info), false);
   assert.equal(t.paletteKey(event('j', { metaKey: true, ctrlKey: true }), info), false);
+});
+
+test('paletteKey: Ctrl+H / Ctrl+L switch filters in both directions', () => {
+  const { info, calls, event } = keyInfo();
+  assert.equal(t.paletteKey(event('h', { ctrlKey: true }), info), true);
+  assert.equal(t.paletteKey(event('l', { ctrlKey: true }), info), true);
+  assert.deepEqual(calls.filter, [-1, 1]);
+  // Only a bare Ctrl qualifies: Meta, Alt, Shift and plain typing pass through.
+  assert.equal(t.paletteKey(event('h', { metaKey: true }), info), false);
+  assert.equal(t.paletteKey(event('l', { ctrlKey: true, shiftKey: true }), info), false);
+  assert.equal(t.paletteKey(event('h'), info), false);
+  assert.deepEqual(calls.filter, [-1, 1]);
 });
 
 test('paletteKey: plain typing and IME are never consumed', () => {
