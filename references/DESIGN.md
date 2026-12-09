@@ -136,6 +136,12 @@ v0.1.1 修好面板后，用户反馈 ↑↓ 不能选、Esc 不能退出，而�
 
 内嵌浏览器（platform linux）实证：刷新后合成 `Ctrl+Shift+,` 打开面板，底栏 `.icp-key` 只剩 `Ctrl+K` / `Ctrl+J` / `Ctrl+H` / `Ctrl+L` 四个、文案无 vim；合成 `Ctrl+L` 使 `.icp-filter[data-active=true]` 从「全部」到「会话」，`Ctrl+H` 回到「全部」，两次都 `defaultPrevented=true`；Escape 一次关闭，弹层 / 面板 / 状态全部还原（residual 0）。合成事件只能验 DOM 语义，不是真人验收。
 
+## 打开即选中第一行（v0.1.11）
+
+用户反馈 ⌘K 打开后没有默认聚焦第一个会话。根因是 `Palette` 作为 `shell.overlay` 的 additive list slot occupant **常驻挂载**，关闭时只 `if (!state.open) return null`，`active` 是组件内 `useState(0)` 不会重新初始化；原先唯一的重置 `useEffect(() => setActive(0), [state.query, state.filter, visible.length])` 只看查询 / 分类 / 行数，`toggle()`（`store.set({ open:true, filter, query:'' })`）与 `close()` 都不碰 active。同分类、空查询、行数不变地关闭再打开时三个依赖都没变 ⇒ 上次选中的行被保留。另一条覆盖路径是行的 `onMouseEnter: () => setActive(index)`：面板出现在静止光标下方时浏览器会派发 `mouseover`，直接把 active 改成光标下那一行。
+
+修法（零 manifest / inject 变更）：①把 `state.open` 加进重置 effect 的依赖，打开动作本身即 `setActive(nextActiveOnOpen())` 回到 0；②打开的 effect 里置 `hoverLock.current = true`，行的 `onMouseEnter` 经 `allowHoverSelection(locked)` 判定，`.icp-layer` 的 `onMouseMove` 在真人移动鼠标后解锁，挡掉面板出现时的合成 hover 且不损害正常悬停。两纯函数暴露 `__test`，新增 1 测，**58/58 全绿**（原 57 无回归）。边界：本轮只跑了 `node --check` / `node --test` 与源码级推演，未做内嵌浏览器 DOM 复跑，也未做 mac 真人按键验收。
+
 ## 迭代清单（按优先级）
 
 拼音/中英混拼搜索（2026-12-09）、未读优先排序（2026-12-09）、状态徽标与侧栏定位高亮（2026-12-09，v0.1.6）均已完成，机制与取舍见「数据与排序」及上面两节。

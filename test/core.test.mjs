@@ -689,3 +689,15 @@ test('the fixed ⌘K action is advertised only on macOS', () => {
   assert.equal(t.fixedShortcutAvailable('windows'), false);
   assert.equal(t.fixedShortcutAvailable(undefined), false);
 });
+
+test('opening always starts at the first row and ignores the initial hover', () => {
+  // The Palette stays mounted while closed (returns null, not unmounted), so
+  // active must reset on open — not only on query/filter/row-count changes —
+  // or Cmd+K reopens with the previously selected row.
+  assert.equal(t.nextActiveOnOpen(6), 0);
+  assert.equal(t.nextActiveOnOpen(0), 0);
+  // A panel appearing under a stationary pointer fires mouseover on the row
+  // beneath the cursor; hover must not steal row 0 until a real pointermove.
+  assert.equal(t.allowHoverSelection(true), false);
+  assert.equal(t.allowHoverSelection(false), true);
+});
