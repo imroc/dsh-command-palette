@@ -30,7 +30,7 @@
 
 ## UI
 
-`shell.overlay` 是 list/root 浮层（`replaceRisk: none`），官方自己的对话框也挂这里。组件拿标准 prop `useDocumentPortal()` 把内容渲染到 `body > [data-document-portal]`，避免手机抽屉层级盖住面板；`onKeyDownCapture` 收原生 document 事件。样式用一个 `<style>` 标签由 `ctx.effect` 管理生命周期，类名前缀 `icp-`，颜色只用 `--dsw-alias-*`。
+`shell.overlay` 是 list/root 浮层（`replaceRisk: none`），官方自己的对话框也挂这里。组件拿标准 prop `useDocumentPortal()` 把内容渲染到 `body > [data-document-portal]`，避免手机抽屉层级盖住面板；键盘由 `useEffect` 挂的原生 window capture 监听处理（v0.1.2 起不用 React 合成事件，v0.1.5 起从 document capture 上移到 window capture）。样式用一个 `<style>` 标签由 `ctx.effect` 管理生命周期，类名前缀 `icp-`，颜色只用 `--dsw-alias-*`。
 
 ## 首版实测踩坑：`inject.hooks` 会变成 `use<Name>` hooks（2026-12-09）
 
@@ -48,7 +48,22 @@ v0.1.1 修好面板后，用户反馈 ↑↓ 不能选、Esc 不能退出，而�
 
 修法：不再依赖 Portal / React 事件委托，把键盘决策抽成纯函数 `paletteKey(event, info)`，面板打开时用 `useEffect` 在 `document` 上注册 **capture 阶段原生 keydown 监听**，关闭即卸载。被消费的事件 `preventDefault()` + `stopPropagation()` ⇒ 面板打开时独占输入，也顺带挡住官方 `installKeyboard` 的 window bubble 监听重复触发。未消费的键（含 ⌘⇧P / ⌘K）继续冒泡给官方 shortcuts，实现「再按一次关闭 / 切分类」。
 
-同批加入 `Ctrl+K`（上）/ `Ctrl+J`（下）——vim 键位党习惯；只认 `ctrlKey && !meta && !alt && !shift`，不与 ⌘K 冲突，IME composition 与 `defaultPrevented` 一律放行。`paletteKey` 暴露在 `__test` 上，`node --test` 13/13 覆盖方向键、Esc、Enter、Ctrl+K/J、普通输入与 ←→ 边界切分类。
+同批加入 `Ctrl+K`（上）/ `Ctrl+J`（下）——vim 键位党习惯；只认 `ctrlKey && !meta && !alt && !shift`，不与 ⌘K 冲突，IME composition 与 `defaultPrevented` 一律放行。`paletteKey` 暴露在 `__test` 上，`node --test` 13/13 覆盖方向键、Esc、Enter、Ctrl+K/J、普通输入与 ←→ 边界切分类。**v0.1.5 已把监听上移到 window capture、去掉 `defaultPrevented` 放行并加宽 composition guard**，见下一节；本节保留作为演进历史。
+
+## 键盘：window capture + 一次 Esc 兜底（v0.1.5）
+
+用户反馈「↑↓/Ctrl+K/J 还是不生效、退出要按两次 Esc（第一次光标不再闪）」，并补「可能是可以上下翻，只是从 UI 看不出选中哪个」。`/tmp/keyboard-diag/notes.md` 的六节只读诊断（装机源码 + 内嵌浏览器与 mac 后台标签 logger、截屏）把问题拆成三层：
+
+- **R1（实证，视觉）**：`.icp-row[data-active=true]` 只用 `--dsw-alias-bg-layer-1`，浅色主题下与 `.icp-panel` 的 `--dsw-alias-bg-layer-2` 同为 `#fff`，行无边框 / outline / box-shadow；DOM 派发实测 `data-active` 索引 0→1→2→1，截屏完全看不出选中行 ⇒ 用户「看不出来」的猜测成立，这是「不生效」的主因。
+- **R2 / R3（实证机制 + 推断触发源）**：官方 `installKeyboard` 是 window capture（只 `reset()`）+ window bubble（`fixed` → `dispatch`），无 `stopPropagation`；但 `paletteKey` 的 `defaultPrevented` 放行让上游只 `preventDefault()` 的层静默废掉面板按键；`dsh-better-sidebar` 的 document capture IME guard 对组合键 `stopPropagation()`、`dsh-client-ui-context-menu` 的 window capture `escape` 用 `preventDefault()+stopImmediatePropagation()`、浏览器 UI / 原生 IME 抢焦点，都能让首次 Esc 只表现为「光标不再闪」而到不了面板。CDP 派发（`bsk press`）不产生 composition、绕过浏览器 UI，所以第 2 轮 mac 真机「全通过」是假阳性。
+
+修法都在 `lib/client.js`，零 `package.json` / `cordis.patch.yml` 变更：
+
+1. **视觉**：`.icp-row[data-active=true]` 改 `background:var(--dsw-alias-interactive-bg-hover-accent)` + `box-shadow:inset 3px 0 0 var(--dsw-alias-state-business-primary)`；`inset` 不改盒子尺寸，颜色全用 `--dsw-alias-*` token。浅色下实测 active `rgba(38,49,72,.14)` + 蓝色左条，inactive `rgba(0,0,0,0)` 且无 shadow。对键盘语义、⌘ 冒泡、IME 零影响。
+2. **键盘层 A+B+C**：`useEffect` 监听由 `document` capture 上移到 **`window` capture**（压过所有 document capture 层：IME guard 与 plugin-manager / approval / schedule / shell `Menu` 的 Esc）；`paletteKey` 去掉 `defaultPrevented` 放行，composition guard 加宽为 `isComposing || key === 'Process' || keyCode === 229`（对齐官方 `observeComposition`），**绝不抢 IME 键**；消费时并列 `stopImmediatePropagation()`。未消费的 ⌘⇧P / ⌘K 继续冒泡到 window bubble 给官方 `registry.dispatch` / `observeFixedInput`，语义实证保持（`Wb` 收到 `P/dp=false`、`k/dp=false`）。
+3. **一次 Esc 的焦点兜底**：`.icp-layer` 挂 ref，`document` capture 的 `focusout` 兜底——只认 `event.target` 在 layer 内且 `relatedTarget` 不在 layer 内（含 `null`）才 `close()`。打开时旧元素失焦、面板内焦点转移都不误关；`close()` 后 `restoreRef` 恢复焦点时该监听已卸载，无 close → focus → focusout 抖动。浏览器 UI / 原生 IME 抢焦点即使完全不产生 DOM keydown，也能一次退出。语义上「焦点离开面板即关闭」，因此点击面板内非交互区（input 失焦且焦点不回 layer）也会关，与点击 backdrop 一致，对命令面板是合理行为。
+
+边界（结论里必须写清，别误当已解决）：A 不能保证抢在 boot 期更早注册的 window capture 监听之前；浏览器 UI / 原生 accelerator 完全不产生 DOM keydown 时任何 DOM 侧改动都无效，只能换键或走 native bridge。**真人路径仍未直接采样**：`bsk tab borrow` 会移动 / 激活用户标签，按不扰动约束未做；mac 后台 Agent Window 标签与内嵌浏览器都只跑合成 `KeyboardEvent`（`isTrusted:false`），能验 DOM 语义但不能当真机验收。CDP 派发是上一轮假阳性的来源。
 
 ## 迭代清单（按优先级）
 

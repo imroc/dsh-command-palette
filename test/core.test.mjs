@@ -108,11 +108,12 @@ const keyInfo = (overrides = {}) => {
   };
   const event = (key, extra = {}) => {
     const e = {
-      key, isComposing: false, defaultPrevented: false,
+      key, isComposing: false, defaultPrevented: false, keyCode: 0,
       ctrlKey: false, metaKey: false, altKey: false, shiftKey: false,
-      prevented: 0, stopped: 0,
+      prevented: 0, stopped: 0, immediate: 0,
       preventDefault() { this.prevented++; },
       stopPropagation() { this.stopped++; },
+      stopImmediatePropagation() { this.immediate++; },
       ...extra,
     };
     return e;
@@ -147,9 +148,22 @@ test('paletteKey: plain typing and IME are never consumed', () => {
   const { info, calls, event } = keyInfo();
   assert.equal(t.paletteKey(event('a'), info), false);
   assert.equal(t.paletteKey(event('ArrowDown', { isComposing: true }), info), false);
-  assert.equal(t.paletteKey(event('Escape', { defaultPrevented: true }), info), false);
+  assert.equal(t.paletteKey(event('Process'), info), false);
+  assert.equal(t.paletteKey(event('Escape', { keyCode: 229 }), info), false);
   assert.deepEqual(calls.active, []);
   assert.equal(calls.close, 0);
+});
+
+test('paletteKey: an upstream preventDefault no longer disables the palette', () => {
+  const { info, calls, event } = keyInfo();
+  const esc = event('Escape', { defaultPrevented: true });
+  assert.equal(t.paletteKey(esc, info), true);
+  assert.equal(calls.close, 1);
+  // Consumed keys are also muted for later listeners on the same capture node.
+  assert.ok(esc.prevented > 0 && esc.stopped > 0 && esc.immediate > 0);
+  // Widening the guard must not weaken IME protection.
+  assert.equal(t.paletteKey(event('Escape', { defaultPrevented: true, isComposing: true }), info), false);
+  assert.equal(calls.close, 1);
 });
 
 test('paletteKey: left/right switch filters only at caret edges', () => {
