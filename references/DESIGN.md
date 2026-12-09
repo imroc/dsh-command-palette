@@ -64,6 +64,23 @@
 
 边界（如实写明）：列表只记**从面板打开**的文件，官方侧边栏 / 其它插件直接打开的文件不进列表；`sidebarRight.openTabs`（`contentId` 即资源地址、`localStorage` 持久化）是「打开的标签」而非「最近打开」，无 ts、无顺序语义，刻意不混入以保持口径清晰；页面级瞬态不跨刷新、不跨设备；不同工作区同名 `title` 仍会显示同名徽标；`fileReferences/list` 是 liveshare `owner-only`（`dsh-experimental-liveshare/src/endpoint-classification.ts:100`），viewer 会话的 lookup 失败由 `.catch` 兜住，空态与 recent 不依赖它。
 
+## 页面分类与设置分区入口（v0.1.8）
+
+DESIGN 清单第 5 项「更多分类入口」落地为第六个分类 **页面 / Pages**。先只读核对装机 rc.5 的官方契约：`shortcuts.catalog` 20 条命令里有 `settings.open`（`dsh-client-ui-settings-general/src/client/index.ts:214-224`，`aliases: ['settings','preferences']`，`modals: ['settings']`，`resolve({modal})` 只区分「已打开则关闭 / 未打开则 `shellInstance.actions.open()`」），**没有任何插件页 / 技能页命令**；设置分区是 `settings.section` 插槽的 list 注册项（契约在 `dsh-client-ui-settings/src/client/contract/slots.ts:43-57`，`id` 是 section key、`order` 决定导航位置、`label` 由注册方本地化），官方壳用 `ctx.slots.entries('settings.section')` + `getVersion` + locale revision 投影成导航行（`dsh-client-ui-settings-general/src/client/index.ts:163-180`、`SettingsRoot.tsx:84-100`）。运行时实测 7 个分区：`general` / `models` / `dsh-bridge` / `plugins` / `agent-presets` / `dsh-visualize` / `better-sidebar`，其中 `plugins`（内置插件）就是官方「插件页」，另有 `settings.plugins.tab` 的 `all`（插件列表）页签；**没有技能分区或技能页**。
+
+另外「插件页」还有一层：官方 `ctx.pluginNavigation.openList()`（`dsh-client-ui-plugin-manager/src/client/index.ts:37-61` 的 `declare module` 契约、`:153-165` 由 `ctx.reflect.provide('pluginNavigation', ...)` 在 `main` 槽生命周期内提供）打开 `PANEL_ID='plugins'` 的主面板并切到 `installed` tab，官方先例见 `dsh-client-ui-entry-customization/src/client/index.ts:45`。它不进 catalog、不需要新增 `inject`（`ctx.get` 只读，缺失时回落 `ctx.layout.selectPanel('plugins')`，`dsh-client-ui-layout/src/client/service.ts:28-36,72-78`）。插件市场的 `discover` tab 在内部 `navigation-store.ts` 里，`openList()` 硬编码 `installed`，因此**不能直达市场 tab**。技能页在 rc.5 完全不存在：无 `skills.*` catalog 命令、无 skills 设置分区；`dsh-client-ui-skill` 只有 `/` 输入触发（`inputTriggers`）与 `remote.skills.list` 的会话级 RPC，做入口要新数据面 + 新 inject，风险最高，本轮不做。
+
+实现全部在 `lib/client.js`，`slots` 与 `locale` 本来就在 inject 里，零 `package.json` / `cordis.patch.yml` 变更：
+
+- `sectionsSnapshot()` 按官方口径读 `slots.entries('settings.section')`，缓存 `(getVersion, locale.revision)` 二元组，只有变化才重算；`subscribeSections` 同时订阅 `slots.subscribe('settings.section')` 与 `locale.subscribe`，locale 切换后分区名即时更新。
+- 纯函数 `settingsSectionRows(entries, detail)` 按 `order` 稳定排序（同 `order` 保留注册顺序，与官方一致）、按 `id` 去重、缺 `label` 回退 `id`，产出行形状：`kind:'page'`、`key:'page:<id>'`、`sectionId`、`group:'group.settingsSections'`、`detail`/`keywords` 带本地化名称与「设置分区」，因此按名称、id、描述都能搜到；`order` 字段写**最终导航位次**（不是原始 slot order），供 `rankRows` 平局兜底。`rankRows` 在 `updatedAt` 之后加了一个通用 `order` 平局判据，其它行没有该字段 ⇒ 既有排名零影响。
+- 分组标题边界从 `(kind)` 扩成 `(kind, group)`：同一 kind 内出现自定义分组时各出一段标题，`groupLabel` 已支持 `rows[0].group` 覆盖；key 改成 `group:${kind}:${group}:${index}`，延续 v0.1.7 的 React key 撞车修复。空态扩到 `pages.hint` + `pages.hintDetail`（无分区时解释由插件提供），有查询无结果仍是通用 `empty`。
+- 执行：`settings.open` 只打开默认分区，官方 `openSettings(sectionId)` 是 `settings.launcher` 单席位（`kind:'single'`）的 owner prop（`slots.ts:154-168`、`SettingsRoot.tsx:227-230`），**不是插件可调用的 service**；直接占那个席位会顶掉侧栏官方 launcher。因此 `execute` 的 page 分支先 `registry.invoke('settings.open', {target, region:'page', modal:null})`，再 `openSettingsSection(id, label)` 在 `[data-shortcut-modal="settings"]`（官方稳定属性）内按本地化文案匹配 `nav button` 并点击，有限重试 3×60ms；找不到就退化为「只打开默认分区」。这与侧栏定位高亮一样是 DOM 锚点式 best effort，不依赖 CSS Modules hash 类名。
+- 纯函数 `panelRows(t)` 产出一条静态「插件」主面板行（`kind:'page'` + `panel:true` + `group:'group.panels'` + `order:-1`，排在分区前面），`execute` 的 page 分支优先走 `ctx.get('pluginNavigation')?.openList()`，缺失回落 `ctx.layout.selectPanel('plugins')`；不新开行 kind，因此图标与分组逻辑复用。
+- `FILTERS` 变成 6 项、`PAGE_LIMIT=20`，`limitFor`、文件 lookup 的跳过列表、Glyph 的 `page` 图标、中英字典同步补齐。「页面」分类**刻意不放进 `all`**：`all` 受 `SESSION_LIMIT=50` 限制，实测 50 行会话时新入口会被完全挤掉，而放进 `all` 又会改变既有默认视图（与最近文件同一取舍）。空查询时分区按官方导航顺序展示，带查询时按 `scoreRow` 打分。
+
+边界（如实写明）：分区列表是**当前页面已注册**的 `settings.section`，插件停用 / 权限不足导致注册缺席时列表随之变化；`settings.open` 需要 `settings/describe` 访问权（`ctx.remoteAccess.whenAccess`），无权时 invoke 不生效，面板不报错；`registry` 是 `ShortcutsService` 的 TS private 字段、`invoke` 不在 `Shortcuts` 接口里（`dsh-client-shortcuts/src/client/types.ts:83-138`、`registry.ts:135-145`），属运行时实现依赖，插件此前已在用、本轮不新增该面；导航行只有本地化文案可匹配（官方没有 `data-section-id`），同名分区会命中第一个；`settings.launcher` 是 `kind:'single'` 且 `replaceRisk:'shadows-shipped-ui'`（`dsh-cordis-client-runner/src/client/slot-catalog.ts:3504-3535`），不能用注册占位去抓 `openSettings`；`pluginNavigation` 由 `reflect.provide` 在 main 槽生命周期内提供，可能短暂缺席，故保留 layout 回落。rc.5 无技能页、无插件市场直达命令，清单里的「技能」不伪造命令。内嵌浏览器的 `window.__dshClientCtx` 是第三方 profile 插件 `@wenbin_wb/dsh-bridge` 暴露的受限 Cordis ctx（`client/index.js:6758`），仅用于只读采样，不是官方全局。合成事件 / CDP 只能验 DOM 语义，不能当真人验收。
+
 ## UI
 
 `shell.overlay` 是 list/root 浮层（`replaceRisk: none`），官方自己的对话框也挂这里。组件拿标准 prop `useDocumentPortal()` 把内容渲染到 `body > [data-document-portal]`，避免手机抽屉层级盖住面板；键盘由 `useEffect` 挂的原生 window capture 监听处理（v0.1.2 起不用 React 合成事件，v0.1.5 起从 document capture 上移到 window capture）。样式用一个 `<style>` 标签由 `ctx.effect` 管理生命周期，类名前缀 `icp-`，颜色只用 `--dsw-alias-*`。
@@ -109,4 +126,4 @@ v0.1.1 修好面板后，用户反馈 ↑↓ 不能选、Esc 不能退出，而�
 2. ✅ 已完成（v0.1.6）：侧栏定位高亮（选中会话后展开所属工作区并滚动到行），走官方 `data-row-key` 稳定锚点 + 有限重试。
 3. ✅ 已完成（v0.1.7）：最近打开文件、文件分类的空态与项目徽标，纯函数 + 单测覆盖，页面级瞬态列表零 inject 变更。
 4. Windows / Linux 默认键位（需避开各自浏览器保留键）。
-5. 更多分类入口（设置分区、插件页、技能）。
+5. ✅ 已完成（v0.1.8，技能页因 rc.5 无官方入口未做）：更多分类入口，新增「页面」分类列出插件主面板与设置分区（含内置插件分区），走官方 `settings.section` 插槽 + `settings.open` + `pluginNavigation.openList`，零 manifest 变更。

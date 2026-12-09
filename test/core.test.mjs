@@ -550,3 +550,93 @@ test('groupLabel honors a custom group and keeps the running suffix', () => {
   // A custom group never adds the running suffix (only sessions do).
   assert.equal(t.groupLabel(t2, 'file', [{ group: 'group.recentFiles', running: true }]), '<group.recentFiles>');
 });
+
+// ------------------------------------------------------- pages / settings sections
+test('FILTERS exposes the Pages category after Actions', () => {
+  assert.deepEqual(t.FILTERS, ['all', 'sessions', 'workspaces', 'files', 'actions', 'pages']);
+});
+
+test('settingsSectionRows projects official slot entries in order, without duplicates', () => {
+  const entries = [
+    { id: 'plugins', order: 15, label: '内置插件' },
+    { id: 'general', order: 0, label: '通用设置' },
+    { id: 'models', order: 10, label: '模型' },
+    { id: 'plugins', order: 15, label: '内置插件' },
+    { id: '', order: 1, label: 'broken' },
+    { id: 'empty-label', order: 20, label: '' },
+  ];
+  const rows = t.settingsSectionRows(entries, '设置分区');
+  assert.deepEqual(rows.map(r => r.id), ['general', 'models', 'plugins', 'empty-label']);
+  assert.deepEqual(rows.map(r => r.title), ['通用设置', '模型', '内置插件', 'empty-label']);
+  assert.ok(rows.every(r => r.kind === 'page' && r.group === 'group.settingsSections'));
+  assert.ok(rows.every(r => r.detail === '设置分区' && r.key === `page:${r.id}` && r.sectionId === r.id));
+  assert.ok(rows[2].keywords.includes('plugins') && rows[2].keywords.includes('内置插件'));
+});
+
+test('settingsSectionRows is defensive and keeps scoreable keywords', () => {
+  assert.deepEqual(t.settingsSectionRows(null), []);
+  assert.deepEqual(t.settingsSectionRows(undefined, 'x'), []);
+  assert.deepEqual(t.settingsSectionRows([null, {}, { id: 7 }, { id: 'ok' }]), [
+    {
+      key: 'page:ok', kind: 'page', id: 'ok', title: 'ok', detail: '',
+      keywords: 'ok ok ', updatedAt: 0, order: 0, sectionId: 'ok', group: 'group.settingsSections',
+    },
+  ]);
+});
+
+test('scoreRow ranks a settings section by its label, id and detail', () => {
+  const rows = t.settingsSectionRows([{ id: 'plugins', order: 15, label: '内置插件' }], '设置分区');
+  assert.ok(t.scoreRow(rows[0], '插件') > 1);
+  assert.ok(t.scoreRow(rows[0], 'plugins') > 1);
+  assert.ok(t.scoreRow(rows[0], '设置') > 1);
+  assert.equal(t.scoreRow(rows[0], 'zzzz'), -1);
+});
+
+test('rankRows keeps settings sections behind live sessions on an empty query', () => {
+  const pages = t.settingsSectionRows([{ id: 'plugins', order: 15, label: '内置插件' }], '设置分区');
+  const rows = [...pages, row('s:1', 'session', 500), row('a:1', 'action', 0)];
+  assert.deepEqual(t.rankRows(rows, '', 0).map(r => r.key), ['s:1', 'a:1', 'page:plugins']);
+  assert.deepEqual(t.rankRows(rows, '插件', 0).map(r => r.key), ['page:plugins']);
+  assert.deepEqual(t.rankRows(rows, '', 2).map(r => r.key), ['s:1', 'a:1']);
+});
+
+test('panelRows exposes the Plugins main panel as a curated page row', () => {
+  const dict = { 'page.plugins': '插件', 'page.panel': '主面板' };
+  const rows = t.panelRows(key => dict[key]);
+  assert.equal(rows.length, 1);
+  assert.deepEqual(rows[0], {
+    key: 'panel:plugins', kind: 'page', id: 'plugins', title: '插件', detail: '主面板',
+    keywords: 'plugins 插件 主面板', updatedAt: 0, order: -1, panel: true, group: 'group.panels',
+  });
+  assert.ok(t.scoreRow(rows[0], 'plugins') > 1);
+  assert.ok(t.scoreRow(rows[0], '插件') > 1);
+});
+
+test('rankRows preserves the official settings-section nav order without touching other rows', () => {
+  const pages = t.settingsSectionRows([
+    { id: 'plugins', order: 15, label: '内置插件' },
+    { id: 'general', order: 0, label: '通用设置' },
+    { id: 'models', order: 10, label: '模型' },
+  ], '设置分区');
+  assert.deepEqual(t.rankRows(pages, '', 0).map(r => r.id), ['general', 'models', 'plugins']);
+  // Rows without `order` (sessions, actions, files) still tie-break by key.
+  const mixed = [row('a:2', 'x', 0), row('a:1', 'y', 0), ...pages];
+  assert.deepEqual(t.rankRows(mixed, '', 0).map(r => r.key),
+    ['a:1', 'a:2', 'page:general', 'page:models', 'page:plugins']);
+});
+
+test('emptyStateKey gives the Pages filter its own hint', () => {
+  assert.equal(t.emptyStateKey('pages', ''), 'pages.hint');
+  assert.equal(t.emptyStateKey('pages', '  '), 'pages.hint');
+  assert.equal(t.emptyStateKey('pages', undefined), 'pages.hint');
+  assert.equal(t.emptyStateKey('pages', 'plugins'), 'empty');
+  assert.equal(t.emptyStateKey('files', 'app'), 'files.noResults');
+  assert.equal(t.emptyStateKey('all', ''), 'empty');
+});
+
+test('groupLabel resolves the settings-section group and the Pages default', () => {
+  const t2 = key => `<${key}>`;
+  const pages = t.settingsSectionRows([{ id: 'plugins', order: 15, label: '内置插件' }]);
+  assert.equal(t.groupLabel(t2, 'page', pages), '<group.settingsSections>');
+  assert.equal(t.groupLabel(t2, 'page', [{}]), '<group.pages>');
+});
