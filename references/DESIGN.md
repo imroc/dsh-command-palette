@@ -47,6 +47,23 @@
 
 边界（如实写明，别当已解决）：`openSession` **不会**主动 `setGroupExpanded` / `scrollIntoView` / 设 `revealSessionId`，侧栏展开只是 `currentGroup` effect 的间接副作用，且 `!Object.hasOwn(groupExpansion, currentGroup)` 意味着用户显式折叠过的工作区不会自动展开；水印截断（`requiredWatermark` 只对 attention 行与 `revealSessionId` 抬高）让水印之外的目标行即便点了 overflow 也可能仍不在 DOM，此时降级为「只打开不定位」；`groupBy='flat'` / `workspace-tree` 嵌套、侧栏搜索态、rail 窄态会改变 DOM 结构与滚动容器。这些都是纯 DOM 方案相对官方 reveal 的固有折衷，未引入任何新 `inject` 或 `package.json` 变更。
 
+## 最近打开文件、空态与项目徽标（v0.1.7）
+
+「文件」分类原来在空查询时只显示一句 hint（`files.hint`），有查询时走 `remote.fileReferences.list(sessionId, query, signal)` 的 220ms 去抖查询。装机 rc.5 的 file-reference 接口以 query 为输入、返回 `{path, kind}`，没有最近度 / 时间戳字段；`sidebarRight` 也没有可查询的「最近打开资源」store，因此**插件自维护页面级瞬态列表**，而不是去猜官方内部状态或新增 `inject`：
+
+- `actions.recordRecent(row)` 只在 `execute` 的 file 分支成功调用 `openResource` 之后记录 `{path, sessionId, project, ts}`；纯函数 `pushRecent(recent, entry, limit)` 按 `sessionId:path` 去重并限量（`RECENT_LIMIT=40`），seq 变化经 `recentStore` 的 `useSyncExternalStore` 驱动 `recentRows` 与 `buildRows` 重算。刷新即清、不写 Host 存储、零 `package.json` / `cordis.patch.yml` 变更。
+- `buildRows` 在 **`files` 分类且空查询**时输出 `recentFileRows(recent, FILE_LIMIT)`，其余情况仍输出 live lookup 的 `files`。刻意不放进 `all` 分类：`rankRows` 空查询按 `updatedAt` 排序，最近文件带真实时间戳会挤掉默认视图里靠前的会话，改变既有默认行为。
+- `fileRows(candidates, sessionId, project)` 与 `recentFileRows` 产出**同一种行形状**：`project` 同时进 `detail` 与 `keywords`（保留按项目名搜索），但组件对 `kind==='file'` 不渲染 `detail`，改渲染中性徽标 `[data-tone=project]`（`--dsw-alias-label-secondary`、`max-width` + 省略号），与彩色的 `running`/`pending`/`error`/`unread` 状态徽标区分；`recent` 行带 `updatedAt=ts`，右侧显示 `relativeTime` 相对时间。
+- 分组标题：`recent` 行带 `group:'group.recentFiles'`（「最近打开文件」/「Recently opened files」），`groupLabel` 支持这个覆盖项但保留 `session` 的 running 计数后缀；`kind` 仍是 `file`，图标与分组逻辑不变。空态文案抽成纯函数 `emptyStateKey(filter, query)`：`files` + 空查询 → `files.hint`（副行 `files.hintDetail` 解释怎么搜）、`files` + 有查询无结果 → `files.noResults`、其它分类 → `empty`。中英字典同步。
+
+### 同批修掉的两个既有缺陷（v0.1.7）
+
+- **`RemoteResult` 解包**：`remote.fileReferences.list` 在 rc.5 解析为 `Promise<RemoteResult<FileReferenceCandidate[]>>`（`dsh-api-session-controller/lib/typert.remote-client.d.ts:13-15`；`dsh-typert-protocol/src/types.ts:130-132`），返回 `{ok:true,value}`，官方消费者按 `result.ok ? result.value : []` 解包（`dsh-client-ui-reference/src/client/index.ts:91-92`）。旧 `lookupFiles` 只认裸数组或 `result.items`，于是**任何非空 query 都静默得到 `[]`**——文件搜索其实一直不可用，只是被空态文案掩盖。新增纯函数 `fileCandidates(result)` 兼容 `RemoteResult` / 裸数组 / `{items}` 三形；另按 `kind === 'directory'` 跳过目录候选（`FileReferenceCandidate` 是 path-only 补全候选，目录不能当 `dsh-resource://file/...` 打开）。内嵌浏览器实证：同一 query `'a'` 从 0 行变 12 行。
+- **分组标题的 React key 撞车**：旧 `key: group:${row.kind}` 在不同 kind 交替出现时重复，React  reconciliation 会留下切分类前的旧标题（实测切到「文件」后 `.icp-list` 里残留 5 个「近期会话 / 工作区」标题 + 1 行数据）。改成 `group:${row.kind}:${index}` 后切分类只留当前分组。
+- **项目徽标口径**：`projectLabel(workspaces, sessionId, cwd)` 优先按 `sessionIds` 反查 `WorkspaceView.title`（user-visible、可重命名），回退到官方 `workspaceTitleOf(cwd)` 等价的 `basenameOf`（`dsh-client-ui-workspace/src/client/tree.ts:549-556,601`、`Rows.tsx:559-563`、`dsh-util-workspace-path/src/index.ts:58-62`）。`cwd` 是可选字段（`dsh-api-session-controller/src/client/sessions/service.ts:33`），官方文件页也有 `cwd === undefined` 分支。实测临时把 workspace title 改成「重命名的项目」，面板行徽标随之变化。
+
+边界（如实写明）：列表只记**从面板打开**的文件，官方侧边栏 / 其它插件直接打开的文件不进列表；`sidebarRight.openTabs`（`contentId` 即资源地址、`localStorage` 持久化）是「打开的标签」而非「最近打开」，无 ts、无顺序语义，刻意不混入以保持口径清晰；页面级瞬态不跨刷新、不跨设备；不同工作区同名 `title` 仍会显示同名徽标；`fileReferences/list` 是 liveshare `owner-only`（`dsh-experimental-liveshare/src/endpoint-classification.ts:100`），viewer 会话的 lookup 失败由 `.catch` 兜住，空态与 recent 不依赖它。
+
 ## UI
 
 `shell.overlay` 是 list/root 浮层（`replaceRisk: none`），官方自己的对话框也挂这里。组件拿标准 prop `useDocumentPortal()` 把内容渲染到 `body > [data-document-portal]`，避免手机抽屉层级盖住面板；键盘由 `useEffect` 挂的原生 window capture 监听处理（v0.1.2 起不用 React 合成事件，v0.1.5 起从 document capture 上移到 window capture）。样式用一个 `<style>` 标签由 `ctx.effect` 管理生命周期，类名前缀 `icp-`，颜色只用 `--dsw-alias-*`。
@@ -90,6 +107,6 @@ v0.1.1 修好面板后，用户反馈 ↑↓ 不能选、Esc 不能退出，而�
 
 1. ✅ 已完成（v0.1.6）：更多状态徽标（待批准 / 出错），接 `useSessionStatus` 的 `pendingInteraction` 与 `api-session/error` 订阅；`completionFailed` 按能力探测留了兼容分支。
 2. ✅ 已完成（v0.1.6）：侧栏定位高亮（选中会话后展开所属工作区并滚动到行），走官方 `data-row-key` 稳定锚点 + 有限重试。
-3. 最近打开文件、文件分类的空态与项目徽标。
+3. ✅ 已完成（v0.1.7）：最近打开文件、文件分类的空态与项目徽标，纯函数 + 单测覆盖，页面级瞬态列表零 inject 变更。
 4. Windows / Linux 默认键位（需避开各自浏览器保留键）。
 5. 更多分类入口（设置分区、插件页、技能）。

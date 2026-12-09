@@ -420,3 +420,133 @@ test('workspaceOfSession finds the owning workspace by sessionIds', () => {
   // The found id feeds `overflow:<id>` / `data-row-key` lookups in revealSession.
   assert.equal(`overflow:${t.workspaceOfSession(workspaces, 's1')}`, 'overflow:w1');
 });
+
+// ------------------------------------------------- remote result / project label
+test('fileCandidates unpacks rc.5 RemoteResult and keeps legacy shapes', () => {
+  const value = [{ path: 'a.ts', kind: 'file' }];
+  assert.deepEqual(t.fileCandidates({ ok: true, value }), value);
+  assert.deepEqual(t.fileCandidates({ ok: false, error: 'x' }), []);
+  assert.deepEqual(t.fileCandidates({ ok: true, value: 'bad' }), []);
+  assert.deepEqual(t.fileCandidates(value), value);
+  assert.deepEqual(t.fileCandidates({ items: value }), value);
+  for (const bad of [undefined, null, 0, 'x', {}]) assert.deepEqual(t.fileCandidates(bad), []);
+});
+
+test('basenameOf matches the official workspaceTitleOf helper', () => {
+  assert.equal(t.basenameOf('/data/dev/agents/dsh-agent'), 'dsh-agent');
+  assert.equal(t.basenameOf('/data/dev/agents/dsh-agent/'), 'dsh-agent');
+  assert.equal(t.basenameOf('C:\\dev\\repo'), 'repo');
+  assert.equal(t.basenameOf('/'), '');
+  assert.equal(t.basenameOf(''), '');
+  assert.equal(t.basenameOf(undefined), '');
+});
+
+test('projectLabel prefers WorkspaceView.title and falls back to cwd basename', () => {
+  const workspaces = { items: [
+    { workspaceId: 'w1', title: 'DSH 专家', path: '/data/dev/agents/dsh-agent', sessionIds: ['s1'] },
+    { workspaceId: 'w2', title: '', path: '/data/dev/x', sessionIds: ['s2'] },
+  ] };
+  assert.equal(t.projectLabel(workspaces, 's1', '/data/dev/agents/dsh-agent'), 'DSH 专家');
+  assert.equal(t.projectLabel(workspaces, 's2', '/data/dev/x'), 'x');
+  assert.equal(t.projectLabel(workspaces, 'unknown', '/data/dev/agents/dsh-agent'), 'dsh-agent');
+  assert.equal(t.projectLabel(undefined, 's1', '/tmp/proj'), 'proj');
+  assert.equal(t.projectLabel({}, 's1', undefined), '');
+});
+
+test('fileRows skips directory candidates and keeps files', () => {
+  const rows = t.fileRows([
+    { path: 'src', kind: 'directory' },
+    { path: 'src/app.ts', kind: 'file' },
+    { path: 'README.md' },
+  ], 's1', 'proj');
+  assert.deepEqual(rows.map(r => r.id), ['src/app.ts', 'README.md']);
+});
+
+// ------------------------------------------------- recent files / empty state
+test('fileRows builds a uniform row with project in detail and keywords', () => {
+  const rows = t.fileRows([{ path: 'src/app.ts', kind: 'file' }, { path: 'README.md', kind: 'file' }], 's1', 'dsh-agent');
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0].key, 'file:s1:src/app.ts');
+  assert.equal(rows[0].kind, 'file');
+  assert.equal(rows[0].id, 'src/app.ts');
+  assert.equal(rows[0].sessionId, 's1');
+  assert.equal(rows[0].project, 'dsh-agent');
+  assert.equal(rows[0].detail, 'dsh-agent');
+  assert.equal(rows[0].keywords, 'src/app.ts dsh-agent');
+  assert.equal(rows[0].recent, false);
+  assert.equal(rows[0].updatedAt, 0);
+  // Same path twice is one row; malformed entries and non-arrays are dropped.
+  assert.equal(t.fileRows([{ path: 'a' }, { path: 'a' }, null, {}, { path: 3 }], 's1', 'p').length, 1);
+  assert.deepEqual(t.fileRows(undefined, 's1', 'p'), []);
+  assert.deepEqual(t.fileRows({ items: [] }, 's1', 'p'), []);
+  assert.equal(t.fileRows([{ path: 'a' }], 's1', undefined)[0].project, '');
+});
+
+test('pushRecent prepends, dedupes by session+path and caps', () => {
+  const a = { path: 'a', sessionId: 's1', project: 'p1', ts: 10 };
+  const b = { path: 'b', sessionId: 's1', project: 'p1', ts: 20 };
+  assert.deepEqual(t.pushRecent([a], b, 40).map(e => e.path), ['b', 'a']);
+  // Reopening 'a' moves it to the front instead of duplicating it.
+  const reopened = t.pushRecent([b, a], { ...a, ts: 30 }, 40);
+  assert.deepEqual(reopened.map(e => e.path), ['a', 'b']);
+  assert.equal(reopened[0].ts, 30);
+  // Same path in a different session is a different file.
+  assert.equal(t.pushRecent([a], { ...a, sessionId: 's2' }, 40).length, 2);
+  assert.deepEqual(t.pushRecent([a, b, { ...a, sessionId: 's2' }], { path: 'c', sessionId: 's1' }, 2).map(e => e.path), ['c', 'a']);
+  assert.deepEqual(t.pushRecent([a, b], { path: 'c', sessionId: 's1' }, 1).map(e => e.path), ['c']);
+  // Defensive: no mutation, bad input is a no-op copy.
+  const original = [a, b];
+  t.pushRecent(original, { path: 'c', sessionId: 's1' }, 40);
+  assert.equal(original.length, 2);
+  assert.deepEqual(t.pushRecent(null, { path: 'x', sessionId: 's1' }, 40).map(e => e.path), ['x']);
+  assert.deepEqual(t.pushRecent(original, null, 40).map(e => e.path), ['a', 'b']);
+  assert.deepEqual(t.pushRecent(original, { path: '', sessionId: 's1' }, 40).map(e => e.path), ['a', 'b']);
+});
+
+test('recentFileRows is newest-first, deduped, capped and defensive', () => {
+  const recent = [
+    { path: 'old.ts', sessionId: 's1', project: 'p1', ts: 100 },
+    { path: 'new.ts', sessionId: 's1', project: 'p1', ts: 900 },
+    { path: 'mid.ts', sessionId: 's2', project: 'p2', ts: 500 },
+    { path: 'old.ts', sessionId: 's1', project: 'p1', ts: 950 },
+    null, {}, { path: 3, sessionId: 's1' },
+  ];
+  const rows = t.recentFileRows(recent, 0);
+  assert.deepEqual(rows.map(r => r.id), ['old.ts', 'new.ts', 'mid.ts']);
+  assert.equal(rows[0].updatedAt, 950);
+  assert.equal(rows[0].group, 'group.recentFiles');
+  assert.equal(rows[0].recent, true);
+  assert.equal(rows[0].detail, 'p1');
+  assert.equal(rows[2].project, 'p2');
+  assert.deepEqual(t.recentFileRows(recent, 2).map(r => r.id), ['old.ts', 'new.ts']);
+  assert.deepEqual(t.recentFileRows(undefined, 0), []);
+  assert.deepEqual(t.recentFileRows({}, 0), []);
+});
+
+test('rankRows keeps recent files by timestamp without touching session ranking', () => {
+  const rows = [
+    row('f:old', 'a.ts', 100, { recent: true }),
+    row('s:1', 'Session', 500),
+    row('f:new', 'b.ts', 900, { recent: true }),
+  ];
+  assert.deepEqual(t.rankRows(rows, '', 0).map(r => r.key), ['f:new', 's:1', 'f:old']);
+  assert.deepEqual(t.rankRows(rows, '', 2).map(r => r.key), ['f:new', 's:1']);
+});
+
+test('emptyStateKey gives the Files filter its own copy', () => {
+  assert.equal(t.emptyStateKey('files', ''), 'files.hint');
+  assert.equal(t.emptyStateKey('files', '   '), 'files.hint');
+  assert.equal(t.emptyStateKey('files', undefined), 'files.hint');
+  assert.equal(t.emptyStateKey('files', 'app'), 'files.noResults');
+  assert.equal(t.emptyStateKey('all', ''), 'empty');
+  assert.equal(t.emptyStateKey('sessions', 'x'), 'empty');
+});
+
+test('groupLabel honors a custom group and keeps the running suffix', () => {
+  const t2 = key => `<${key}>`;
+  assert.equal(t.groupLabel(t2, 'file', [{ group: 'group.recentFiles' }]), '<group.recentFiles>');
+  assert.equal(t.groupLabel(t2, 'file', [{}]), '<group.files>');
+  assert.equal(t.groupLabel(t2, 'session', [{ running: true }, { running: true }]), '<group.sessions> · 2');
+  // A custom group never adds the running suffix (only sessions do).
+  assert.equal(t.groupLabel(t2, 'file', [{ group: 'group.recentFiles', running: true }]), '<group.recentFiles>');
+});
