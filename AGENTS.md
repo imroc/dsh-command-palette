@@ -24,6 +24,6 @@
 
 - 只有 `require('react')`；其它 Harness Client 包一律不 import，样式只用 `--dsw-alias-*` token，组件外不写 DOM。
 - 面板文案走 `ctx.locale.register(NS, {zh, en})`，新增文案中英同步。
-- 快捷键默认只给 macOS profile；Web 白名单禁止裸 `primary+KeyK`，所以 `⌘K` 走 `registerFixed` + `observeFixedInput`。
+- 快捷键默认键位分平台：macOS 是 `⌘⇧P`（`web:macos` / `desktop:macos`），Linux/Windows Web 是 `Ctrl+Shift+,`（`web:linux` / `web:windows`，Web 白名单三组里唯一空闲且避开浏览器保留键的组合）；`register` 会全量校验六档 `runtime:platform` 默认键，任何不合法或冲突都会抛错并让整个 client half 卸载，注册处有 try/catch 兜底。Web 白名单禁止裸 `primary+KeyK`，所以 `⌘K` 走 `registerFixed` + `observeFixedInput` 且只在 macOS 注册。
 - 开源仓库**不写机器事实**（本机路径、装机版本、重启脚本、账号），这些由项目提示词规则注入。
 - 改动与 README / DESIGN 同一 commit；DSH 通用机制结论沉淀到 dsh-agent 仓的 `knowledge/`。

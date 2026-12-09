@@ -10,7 +10,7 @@
 
 ## 功能
 
-- `⌘⇧P` 打开「全部」，`⌘K` 只打开「会话」（macOS Web/Desktop）。
+- `⌘⇧P` 打开「全部」，`⌘K` 只打开「会话」（macOS Web/Desktop）；Linux/Windows Web 用 `Ctrl+Shift+,` 打开「全部」（v0.1.9），并可在快捷键设置页改键。
 - 六个分类：全部 / 会话 / 工作区 / 文件 / 操作 / 页面。`←` `→` 或 `Tab` 切分类，`↑` `↓`（或 `Ctrl+K`/`Ctrl+J`）选择，`Enter` 打开，`Esc` 关闭；选中行有可见的强调底色与左侧指示条。
 - 有未读消息的会话排在前面，其余按 `updatedAt` 降序（Host 的「最后一次人类提问时间」）。未读取自渲染器标准 prop `useSessionStatus` 的 `completionUnread`（会话级布尔值），对应行显示「未读」徽标；默认隐藏空白会话、归档会话与子代理会话，底栏可临时显示子代理会话。
 - 输入时按标题、工作区/项目名、路径、命令 id 与别名过滤：前缀 > 子串 > 有序子序列打分，同分按最近更新时间兜底。默认视图与搜索结果都保持未读优先，两个分组内部原有排名不变。
@@ -25,8 +25,10 @@
 
 纯 client half 的 profile 插件：Host 半是空 `apply()`，浏览器半是 `__ModuleLoader__` closure factory，注册两条快捷键：
 
-1. `ctx.shortcuts.register` 的可改键命令（`⌘⇧P`）；
-2. `registerFixed` + `observeFixedInput` 的只读固定动作（`⌘K`）——因为 Web 快捷键白名单不允许裸 `primary+KeyK`。
+1. `ctx.shortcuts.register` 的可改键命令：macOS 用 `⌘⇧P`，Linux/Windows Web 用 `Ctrl+Shift+,`（v0.1.9），都是同一个可改键命令 `palette.openAll`；
+2. `registerFixed` + `observeFixedInput` 的只读固定动作（`⌘K`），仅 macOS——因为 Web 快捷键白名单不允许裸 `primary+KeyK`，且浏览器保留 `Ctrl+K`。
+
+`shortcuts.register` 会在接受命令前校验**全部** `runtime:platform` 默认键，而在 Cordis effect 里抛错会让整个 client half 卸载。装机 `0.2.2-rc.5` 的 Linux Web 白名单只放行 Mod+Slash / Mod+Shift+Comma / Mod+Shift+Period 三组，其中两组已被 `shortcuts.open` 与 `inspector.toggle` 占用，所以 `Mod+Shift+Comma` 是两个非 mac 平台唯一空闲且避开浏览器保留键的组合；注册处还加了兜底，未来即使冲突也不会把弹层一起带走。预检过程见 [references/DESIGN.md](references/DESIGN.md)。
 
 弹层注册到 `shell.overlay`（list/root、`replaceRisk: none`），用渲染器的 `useDocumentPortal()` 渲染。数据来自 `ctx.sessions.list`、`ctx.workspaces.list`、`ctx.shortcuts.catalog`、`ctx.slots.entries('settings.section')`、`ctx.remote.fileReferences.list`，以及渲染器 root 作用域标准 prop `useSessionStatus(s => s)`（`Map<SessionId, {running, pendingInteraction, completionUnread}>`）；切换用 `ctx.uiWorkspace.openSession/openWorkspace`、`ctx.sidebarRight.openResource`、`ctx.shortcuts.registry.invoke`。不 import 任何 Harness Client 包，不需要新增 `inject`。
 
@@ -47,7 +49,7 @@
 ## 环境要求
 
 - DeepSeek Harness `>= 0.2.2-rc.5`，`web` profile（纯客户端插件）。
-- 默认键位只绑 macOS；其它平台可在快捷键设置页改键后使用。
+- 默认键位覆盖 macOS（`⌘⇧P` / `⌘K`）与 Linux/Windows Web（`Ctrl+Shift+,`）；所有默认键都能在快捷键设置页改键。
 
 ## 安装
 
@@ -67,9 +69,9 @@ dsh plugin --profile web add "@imrocchan/dsh-command-palette@link:/path/to/dsh-c
 
 ## 验证
 
-1. 刷新页面，按 `⌘⇧P`（全部）或 `⌘K`（仅会话）。
+1. 刷新页面：macOS 按 `⌘⇧P`（全部）或 `⌘K`（仅会话），Linux/Windows Web 按 `Ctrl+Shift+,`（全部）。
 2. 输入会话标题的一部分（中文标题如「命令」也可输入 `mingling` / `ml`），按 `↑`/`↓`（或 `Ctrl+K` / `Ctrl+J`）看选中高亮跟着移动、`Enter` 打开，主视图切到该会话；空查询与输入查询时带「未读」徽标的会话都在最前；按一次 `Esc` 即关闭。
-3. 到「设置 → 通用 → 快捷键」看：`palette.openAll` 是可改键命令，`palette.openSessions` 是固定动作。
+3. 到「设置 → 通用 → 快捷键」看：`palette.openAll` 是可改键命令（Linux/Windows 显示 `Ctrl+Shift+,`），`palette.openSessions` 是固定动作（仅 macOS）。
 4. 在某个会话上触发一次批准请求或 agent 出错，看「待批准」/「出错」徽标；选中会话后侧栏对应行会短暂高亮。
 5. 空查询打开「文件」分类看最近文件的空态，从面板打开一个文件后再切回「文件」看它带着项目徽标出现；输入一个查不到结果的关键词看专门的「无匹配文件」文案。
 

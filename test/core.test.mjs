@@ -640,3 +640,40 @@ test('groupLabel resolves the settings-section group and the Pages default', () 
   assert.equal(t.groupLabel(t2, 'page', pages), '<group.settingsSections>');
   assert.equal(t.groupLabel(t2, 'page', [{}]), '<group.pages>');
 });
+
+test('palette defaults add linux/windows Web profiles without touching macOS', () => {
+  const d = t.PALETTE_DEFAULTS;
+  assert.deepEqual(d['web:macos'], { code: 'KeyP', modifiers: ['primary', 'shift'] });
+  assert.deepEqual(d['desktop:macos'], { code: 'KeyP', modifiers: ['primary', 'shift'] });
+  assert.deepEqual(d['web:linux'], { code: 'Comma', modifiers: ['primary', 'shift'] });
+  assert.deepEqual(d['web:windows'], { code: 'Comma', modifiers: ['primary', 'shift'] });
+  assert.deepEqual(Object.keys(d).sort(), ['desktop:macos', 'web:linux', 'web:macos', 'web:windows']);
+});
+
+test('non-mac defaults pick the free whitelisted Mod+Shift+Comma binding', () => {
+  // rc.5 isWebBindingAllowed admits Mod+Slash / Mod+Shift+Comma /
+  // Mod+Shift+Period on Linux; shortcuts.open owns Mod+Slash and
+  // inspector.toggle owns Mod+Shift+Period. A conflicting or rejected default
+  // makes shortcuts.register() throw and takes down the shell.overlay occupant.
+  const whitelist = new Set(['primary+Slash', 'primary+shift+Comma', 'primary+shift+Period']);
+  for (const profile of ['web:linux', 'web:windows']) {
+    const b = t.PALETTE_DEFAULTS[profile];
+    assert.ok(whitelist.has([...b.modifiers, b.code].join('+')));
+    assert.equal(b.code, 'Comma');
+  }
+  assert.notDeepEqual(t.PALETTE_DEFAULTS['web:linux'], { code: 'Slash', modifiers: ['primary'] });
+  assert.notDeepEqual(t.PALETTE_DEFAULTS['web:linux'], { code: 'Period', modifiers: ['primary', 'shift'] });
+});
+
+test('no default binding uses the bare primary+KeyK rejected by the Web whitelist', () => {
+  for (const b of Object.values(t.PALETTE_DEFAULTS)) {
+    assert.ok(!(b.code === 'KeyK' && b.modifiers.length === 1 && b.modifiers[0] === 'primary'));
+  }
+});
+
+test('the fixed ⌘K action is advertised only on macOS', () => {
+  assert.equal(t.fixedShortcutAvailable('macos'), true);
+  assert.equal(t.fixedShortcutAvailable('linux'), false);
+  assert.equal(t.fixedShortcutAvailable('windows'), false);
+  assert.equal(t.fixedShortcutAvailable(undefined), false);
+});

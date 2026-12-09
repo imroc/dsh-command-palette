@@ -118,6 +118,18 @@ v0.1.1 修好面板后，用户反馈 ↑↓ 不能选、Esc 不能退出，而�
 
 边界（结论里必须写清，别误当已解决）：A 不能保证抢在 boot 期更早注册的 window capture 监听之前；浏览器 UI / 原生 accelerator 完全不产生 DOM keydown 时任何 DOM 侧改动都无效，只能换键或走 native bridge。**真人路径仍未直接采样**：`bsk tab borrow` 会移动 / 激活用户标签，按不扰动约束未做；mac 后台 Agent Window 标签与内嵌浏览器都只跑合成 `KeyboardEvent`（`isTrusted:false`），能验 DOM 语义但不能当真机验收。CDP 派发是上一轮假阳性的来源。
 
+## Windows / Linux 默认键位（v0.1.9）
+
+迭代清单最后一项。rc.5 装机 `dsh-client-shortcuts/lib/protocol.js:103-125` 的 `isWebBindingAllowed()` 对 Web 端只放行有限组合：Linux 仅 `Mod+Slash` / `Mod+Shift+Comma` / `Mod+Shift+Period` 三组（末尾用 `bindingKey` 与 `normalizeBinding` 展开 `primary` 后的三个候选精确比对，故这三组在 Windows/macOS 也放行）；Windows/macOS 另放行任意 3 个及以上修饰键、`primary+alt|shift` 双修饰任意物理码、`primary+Comma/Backslash`、`control+Backquote`。`ShortcutRegistry.register()`（`src/client/registry.ts:84-110`）在写入 `commands` 前对 `desktop/web × macos/windows/linux` **六档全量**校验：先 `normalizeBinding`，再 `isWebBindingAllowed`（不满足抛 `Unsupported Web shortcut`）、`bindingIssue`（抛 `Reserved shortcut default`），最后与所有已注册命令的对应档默认键做 `overlappingBindings`（抛 `Conflicting shortcut defaults`）；异常发生在官方 `ctx.effect()` 内会让 Cordis fiber 进入 FAILED、整个 client half 的贡献一并卸载，所以 slot factory 里必须兜住。
+
+改码前用内嵌浏览器（platform linux）的 `shortcuts.registry.definitions()`（20 条可改键命令 + 12 条 fixed）复刻上述六档校验做确定性预检：`web:linux` 上只有 `shortcuts.open`（`control+Slash`）与 `inspector.toggle`（`control+shift+Period`）有默认键，`web:windows` 上官方占的多是 `control+alt` / `control+shift` + 字母键；两档都取 `{code:'Comma',modifiers:['primary','shift']}` 时六档全 PASS 且零冲突，而 `Mod+Slash` 会因与 `shortcuts.open` 冲突被 `Conflicting shortcut defaults` 拒绝，`KeyP+[primary,shift]` / `KeyP+[primary,shift,alt]`（Windows）虽合法但分别撞 Firefox 私密窗口 / DevTools 命令菜单与三修饰难按组合，故不取。
+
+实现零 `package.json` / `cordis.patch.yml` / `inject` 变更：`PALETTE_DEFAULTS` 在原有 `web:macos` / `desktop:macos` 的 `⌘⇧P` 之外新增 `web:linux` / `web:windows` 的 `Ctrl+Shift+,`，`register` 用它并包进 try/catch（`console.error` 后降级为「面板保留、但 `palette.openAll` 这条 catalog 命令不存在」——`register` 在校验循环抛错前根本没执行 `commands.set`），避免未来官方占用该组合时经 `slots.inject` → Cordis `fiber.effect` → FAILED → `_unload` 把整个 client half 的字典、样式、弹层一起卸载。另把 `⌘K` 的 `registerFixed` + `observeFixedInput` 收敛为 `fixedShortcutAvailable(platform) === 'macos'`：此前 Linux/Windows 的 `fixedCatalog` 显示 `keys:['⌘','K']`（`bindings` 归一化成 `control+KeyK`）但 observer 只认 macos，`Ctrl+K` 又是浏览器地址栏保留键，展示一个不生效且会被浏览器吞掉的键帽是误导。`PALETTE_DEFAULTS` 与 `fixedShortcutAvailable` 暴露到 `__test`，新增 4 测（52 → 56 全绿）。
+
+内嵌浏览器（`platform=linux`）实证：刷新后 `palette.openAll` 的 catalog 行为 `binding:{code:'Comma',modifiers:['control','shift']}`、`keys:['Ctrl','Shift',',']`、`aria:'Control+Shift+,'`、`issue:null`、`conflicts:[]`、`modified:false`；`fixedCatalog` 已无 `palette.openSessions`（12 → 11）；合成 `Ctrl+Shift+,` 的 `defaultPrevented=true` 且面板打开 50 行，再按一次 toggle 关闭；「设置 → 快捷键」里「打开命令面板」显示 `Ctrl Shift ,` 并带「修改打开命令面板快捷键」按钮（可改键契约）；F-12 序列（ArrowDown 0→1、Ctrl+K 1→0、Ctrl+J 0→1、一次 Escape 关闭）不回归；所有弹层与面板均已还原（residual 0）。
+
+边界（别误当已解决）：内嵌浏览器只能真机验 `web:linux` 档，`web:windows` 档只经同一份运行时 `definitions()` 的六档预检（官方 `register` 本身就是全平台校验，注册期冲突风险已排除），**未在 Windows 真机浏览器验收**；合成 `KeyboardEvent` / CDP 派发只能验 DOM 语义与 dispatch 链路，`Ctrl+Shift+,` 是否被某个 Linux/Windows 浏览器的扩展或系统快捷键截走、mac 的 ⌘K 是否被 Chrome/Safari 浏览器级拦截、首次 Esc 是 input blur 还是 IME 组合取消，仍需真人按键采样。白名单源码注释也写明「admission does not guarantee browser or system delivery」。
+
 ## 迭代清单（按优先级）
 
 拼音/中英混拼搜索（2026-12-09）、未读优先排序（2026-12-09）、状态徽标与侧栏定位高亮（2026-12-09，v0.1.6）均已完成，机制与取舍见「数据与排序」及上面两节。
@@ -125,5 +137,5 @@ v0.1.1 修好面板后，用户反馈 ↑↓ 不能选、Esc 不能退出，而�
 1. ✅ 已完成（v0.1.6）：更多状态徽标（待批准 / 出错），接 `useSessionStatus` 的 `pendingInteraction` 与 `api-session/error` 订阅；`completionFailed` 按能力探测留了兼容分支。
 2. ✅ 已完成（v0.1.6）：侧栏定位高亮（选中会话后展开所属工作区并滚动到行），走官方 `data-row-key` 稳定锚点 + 有限重试。
 3. ✅ 已完成（v0.1.7）：最近打开文件、文件分类的空态与项目徽标，纯函数 + 单测覆盖，页面级瞬态列表零 inject 变更。
-4. Windows / Linux 默认键位（需避开各自浏览器保留键）。
+4. ✅ 已完成（v0.1.9）：Windows / Linux Web 默认键位 `Ctrl+Shift+,`，避开各浏览器保留键；`⌘K` 的 fixed 动作收敛为 macOS-only。详见上一节，Windows 真机与真人按键采样仍待处理。
 5. ✅ 已完成（v0.1.8，技能页因 rc.5 无官方入口未做）：更多分类入口，新增「页面」分类列出插件主面板与设置分区（含内置插件分区），走官方 `settings.section` 插槽 + `settings.open` + `pluginNavigation.openList`，零 manifest 变更。

@@ -10,7 +10,7 @@ The built-in sidebar search is a text field inside the sidebar. It sorts by rece
 
 ## What it does
 
-- `⌘⇧P` opens the palette on **All**; `⌘K` opens it on **Sessions** only (macOS Web/Desktop).
+- `⌘⇧P` opens the palette on **All**; `⌘K` opens it on **Sessions** only (macOS Web/Desktop). On Linux/Windows Web, `Ctrl+Shift+,` opens **All** (v0.1.9) and is rebindable in the shortcut settings.
 - Six filters: All / Sessions / Workspaces / Files / Actions / Pages. `←` `→` or `Tab` switches the filter, `↑` `↓` (or `Ctrl+K`/`Ctrl+J`) moves, `Enter` opens, `Esc` closes. The selected row has a visible accent background and a left indicator bar.
 - Sessions with unread completions come first, then `updatedAt` descending (the Host's durable "last human prompt" time). Unread comes from the renderer's `useSessionStatus` standard prop (`completionUnread`, a session-level boolean); rows show an "Unread" badge. Blank, archived and subagent sessions are hidden; a footer toggle reveals subagent sessions.
 - Typing filters by title, workspace/project name, path, command id and aliases: prefix, substring and ordered-subsequence scoring, with recency as the tie-break. Both the default view and search results keep unread sessions in front, without changing the ranking inside either group.
@@ -25,8 +25,10 @@ The built-in sidebar search is a text field inside the sidebar. It sorts by rece
 
 A client-only profile plugin. The Host half is an empty `apply()`; the browser half is a `__ModuleLoader__` closure factory that registers:
 
-1. One editable shortcut command (`ctx.shortcuts.register`) for `⌘⇧P`.
-2. One read-only fixed action (`registerFixed` + `observeFixedInput`) for `⌘K`, because the Web shortcut whitelist rejects a bare `primary+KeyK` binding.
+1. One editable shortcut command (`ctx.shortcuts.register`) for `⌘⇧P` on macOS and `Ctrl+Shift+,` on Linux/Windows Web (v0.1.9); both are the same rebindable `palette.openAll` command.
+2. One read-only fixed action (`registerFixed` + `observeFixedInput`) for `⌘K`, macOS only, because the Web shortcut whitelist rejects a bare `primary+KeyK` binding and browsers reserve `Ctrl+K`.
+
+`shortcuts.register` validates every `runtime:platform` default before accepting a command, and a thrown error inside a Cordis effect takes down the whole client half. On `0.2.2-rc.5` the Linux Web whitelist admits only Mod+Slash / Mod+Shift+Comma / Mod+Shift+Period, and `shortcuts.open` plus `inspector.toggle` already own two of them — so Mod+Shift+Comma is the single free, browser-safe combination for both non-mac platforms. Registration is also guarded so a future conflict cannot remove the overlay. See [references/DESIGN.md](references/DESIGN.md) for the preflight.
 
 The overlay is registered into `shell.overlay` (a list/root slot, `replaceRisk: none`) and rendered through the renderer's `useDocumentPortal()`. Data comes from `ctx.sessions.list`, `ctx.workspaces.list`, `ctx.shortcuts.catalog`, `ctx.slots.entries('settings.section')`, `ctx.remote.fileReferences.list` and the renderer's root-scope standard prop `useSessionStatus(s => s)` (a `Map<SessionId, {running, pendingInteraction, completionUnread}>`); switching uses `ctx.uiWorkspace.openSession/openWorkspace`, `ctx.sidebarRight.openResource` and `ctx.shortcuts.registry.invoke`. No Harness Client package is imported and no new `inject` is needed.
 
@@ -47,7 +49,7 @@ Design decisions and the iteration backlog live in [references/DESIGN.md](refere
 ## Requirements
 
 - DeepSeek Harness `>= 0.2.2-rc.5`, `web` profile (client-only plugin).
-- macOS for the default key bindings; other platforms can open the palette from the shortcut settings page or by rebinding later.
+- Default key bindings on macOS (`⌘⇧P` / `⌘K`) and Linux/Windows Web (`Ctrl+Shift+,`); every default is editable in the shortcut settings page.
 
 ## Install
 
@@ -67,9 +69,9 @@ Then refresh the Web page. `dsh plugin add` reconciles `dsh.profile.bundles` aut
 
 ## Verify
 
-1. Refresh the page and press `⌘⇧P` (All) or `⌘K` (Sessions).
+1. Refresh the page and press `⌘⇧P` (All) or `⌘K` (Sessions) on macOS, or `Ctrl+Shift+,` (All) on Linux/Windows Web.
 2. Type part of a session title (or `mingling` / `ml` for a Chinese title like 「命令」), use `↑`/`↓` (or `Ctrl+K`/`Ctrl+J`) and watch the highlighted row move, then `Enter`; the main view switches to that session. Sessions with an "Unread" badge stay at the top for both the empty and typed query. `Esc` closes on the first press.
-3. Check **Settings → General → Keyboard shortcuts**: `palette.openAll` appears as an editable command and `palette.openSessions` as a fixed action.
+3. Check **Settings → General → Keyboard shortcuts**: `palette.openAll` appears as an editable command (`Ctrl+Shift+,` on Linux/Windows) and `palette.openSessions` as a fixed action (macOS only).
 4. Trigger an approval request or an agent error on a session and check the "Needs approval" / "Failed" badges; after choosing a session, its sidebar row is briefly highlighted.
 5. Open **Files** with an empty query to see the recent-files empty state, open a file from the palette, then switch back to **Files** to see it listed with its project badge; type a query with no hits to see the dedicated no-results copy.
 
