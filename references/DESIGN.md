@@ -156,6 +156,48 @@ v0.1.1 修好面板后，用户反馈 ↑↓ 不能选、Esc 不能退出，而�
 
 边界（别误当已解决）：这只修时间位数这一条成因。`.icp-right` 里的徽标列仍是内容撑宽——一行若有多个徽标（待批准 / 出错 / 未读 / 项目），首个「工作中」徽标仍会被同类 flex 变宽推左；要彻底对齐状态列得把徽标区也做成固定宽右对齐列，属结构性改动，本轮不做。本轮同样只跑 `node --check` / `node --test` 与源码级像素几何推演，未做内嵌浏览器 CSSOM 复跑、也未做 mac 真人验收。
 
+## 五级排序与 Ctrl+C 复制会话 ID（v0.1.14）
+
+用户需求：排序依据的优先级从高到低为「最近打开（当前会话始终第一）→ 待确认 → 未读 → 其它状态（如工作中）→ 更新时间越新越前」；并在会话搜索界面支持 `Ctrl+C` 复制选中会话的 session id，可替代 `dsh-copy-session-id`。「会话搜索页面」判定为**面板里搜会话的界面**（`⌘K` 的「会话」分类或「全部」分类里的会话行）：官方 `session.search` 打开的是 `WorkspaceBrowser` rail 的 `SearchResults`，结果是 tree、没有 active/selected 索引与键盘选中逻辑，只有面板有 `visible[active]` 选中行。
+
+### 五级是字典序分区，不是分数加成
+
+排序只发生在两处：`orderSessions`（行构造基础序）与 `rankRows`（最终可见序），`limitFor` 在 `rankRows` 末尾对合并数组一次性 `slice(0, 50)`；5 级必须**同时**落进两处比较器，共用纯函数 `compareRowRank(a,b)` 作字典序前缀：
+
+1. `current === true` → `recentRank = 0`（当前会话恒第一）。
+2. `recentRank`：MRU 命中按 `index + 1`（1..30，`SESSION_RECENT_LIMIT=30`），未命中与非会话行同为 `SESSION_RECENT_FALLBACK=31`。踩过一次坑：早期未命中 MRU 的会话行没有 `recentRank`，反而排到同样无字段的非会话行之前；现在两者显式同值。
+3. `stateRank = sessionStateRank(row)`：0 `pending === true`、1 `unread === true`、2 `running|failed === true`、3 普通。用 `=== true` 归一，非会话行没有这些字段自然落进 3。
+4. 层内 `orderSessions` 用 `updatedAt` 降序 + key；`rankRows` 用 score → `updatedAt` → `order` → key。
+
+`compareRowRank` 对 `recentRank` / `stateRank` 用字段存在性（`typeof === 'number'`）归一，非会话行一行不改、相对顺序零影响（有专门单测钉住）。**不做分数加成**：状态与「字面前缀 > 子串 > 子序列 > 拼音全拼/首字母」不是同一量纲，加成会破坏拼音档严格夹在 `(1, 1.1)` 的设计；分区是字典序前缀，层内 score 完整生效。**有 query 时仍分区**：用户描述的是会话排序优先级而非搜索加权，既有未读分区就是这个语义；取消分区会让「当前会话第一 / 待批准优先」在搜索时失效。`all` 里会话与非会话行共享全局 limit，分层会把更多会话提前、可能挤出工作区/操作行，属既有倾向，不改结构。
+
+### 官方没有 MRU 数据面，用 `retainedBy.mainView` 订阅近似
+
+装机 rc.5 的 `sessions.list` 行字段没有 `openedAt` / `lastOpenedAt` / `recentSessionIds` / 访问顺序；`updatedAt = max(createdAt, lastPromptAt)` 是「最近一次人类提问」不是打开时间；`localStorage` 的 `dsh.sessions.current` 只存单条当前选择、`dsh.workspace.view.v5` 只有手动顺序、`sidebarRight.openTabs` 是标签元数据无时间顺序。官方判据 `retainedBy.mainView > 0`（`dsh-client-ui-workspace/src/client/shortcuts.ts:66-67`）是当前主视图会话；`publishRetention` 会把主视图切换发布到 `sessions.list.subscribe`，因此**diff 这个 id 就是事实上的「会话被打开」事件**。
+
+实现（与 `recentFiles` 同边界的页面级瞬态）：`recentSessions` 数组 + `recentSessionStore` + actions 的 `recentSessionsSnapshot` / `subscribeRecentSessions` / `recentSessionIds` / `recordRecentSession`；纯函数 `pushRecentSession(recent, id, limit)` 按 id 去重、最新的放最前、限量 30；组件订阅 `recentSessionSeq` 并进 `rows` 的 useMemo 依赖；`buildRows` 把 `recentSessionIds` 传给 `orderSessions`。两个数据源并存且由 `pushRecentSession` 去重：
+
+- `execute` 的 session 分支在 `uiWorkspace.openSession(row.id)` 后 `recordRecentSession(row.id)`（与 `recentFiles` 同边界，只记从面板打开的）；
+- `apply` 里新增 `ctx.effect`，启动时用 `currentSessionId(actions.sessionsSnapshot())` 作种子，再用 `actions.subscribeSessions`（封装 `sessions.list.subscribe`）diff `retainedBy.mainView > 0` 的 id，由无到有 / 换成另一个 id 时 `recordRecentSession(id)`，disposer 交给 `ctx.effect` 返回。这样侧栏、官方搜索页等所有入口的「打开」都会进 MRU，`current` 层独立可兜住缺口。
+
+边界（如实写明）：MRU 是页面级瞬态、刷新即清、不跨设备；`publishRetention` 是 retention 语义而非专门的「打开事件」，同一页面内多次切到同一会话不会重复记（id 未变化）；`sessions.list.subscribe` 的 listener 无参数，靠 `getSnapshot()` 重读（与官方 `current()` / `useSyncExternalStore` 同口径）；`retainedBy.mainView` 计数可能因多标签/多面板叠加，但只取第一个 `> 0` 的 id，与官方 current 判据一致。
+
+### Ctrl+C 复用官方 `session.id/copy`
+
+`paletteKey` 增 `copy` 回调分支：`ctrl && lower === 'c'`（沿用 `ctrlKey && !meta && !alt && !shift` 判据）且输入框**无选中文本**且 `copy` 是函数时消费事件并调 `copy(visible[active])`；有选中文本 / 带其它修饰键 / 无 copy 回调时放行原生行为，不抢浏览器复制。组件 keydown effect 传 `copy: actions.copySessionId` 并把 `actions` 加进依赖；字典加 `footer.copy`（en `copy session ID` / zh `复制会话 ID`），底栏加第三组组合键提示 `Ctrl+C`，不出现 vim 字样。
+
+`COPY_SESSION_ACTION_ID='session.id/copy'`；`actions.copySessionId(row)` 走 `ctx.get('contextMenus').resolve({kind:'session', value:{sessionId, displayTitle}})` → `source.getSnapshot()` 校验 → `select('session.id/copy')`，复用官方 `writeClipboard`（Clipboard API → `execCommand` fallback）与 `sessionIdCopied` toast；服务缺失 / 动作不在 / 抛错时降级 `navigator.clipboard.writeText`；非 session 行直接返回 false。`session.id/copy` 由 `dsh-client-ui-workspace` 的 `session-actions/context-menus.tsx` 贡献（唯一无 `commandId` 的内置动作），`resolve` 内同步 provider 已 `accept`，`select()` 先 dispose 再 run。
+
+**零 manifest 变更**：`contextMenus` service 由出厂 bundle `dsh-web-app/cordis.patch.yml:82-83` 的 `ui-context-menu` 提供，`apply.inject` 追加 `'contextMenus'` 足够；`package.json` 的 `dsh.client.inject` 是包级边（只影响加载/prefetch），**刻意不补** `@deepseek-ai/dsh-client-ui-context-menu` —— 一补就成 manifest 变更、需要重装载或重启，`link:` 刷新不够。因此 `link:` 装机后容器侧刷新页面即生效，mac 侧只需 `fetch` + `checkout tag` 再刷新。
+
+### 验证与边界
+
+`__test` 增 `pushRecentSession` / `recentSessionRank` / `sessionStateRank` / `compareRowRank` / `SESSION_RECENT_LIMIT` / `SESSION_RECENT_FALLBACK` / `COPY_SESSION_ACTION_ID`；6 条既有测试期望按新语义更新（current 层导致 `r-new` 恒第一），Ctrl+C 的 1 条 `paletteKey` 测试 + 本段 6 条排序专项（current 恒第一 / MRU 顺序与 fallback / push 去重上限非法入参 / 五级严格分层同层 updatedAt 降序 / `rankRows` 与 `orderSessions` 空 query 一致且 limit 前缀与裸行回归 / 有 query 仍分区且 `scoreRow` 不变），**67/67 全绿**。
+
+内嵌浏览器（platform linux）实证：boot 载荷里 `client.js&rev=9c399c4e2c85` 含新代码（`main-view session MRU` / `session.id/copy` / `footer.copy` / `compareRowRank`）；合成 `Ctrl+Shift+,` 打开面板（`defaultPrevented=true`、50 行、active=0）；运行时 `sessions.list` 有 550 行、`retainedBy.mainView>0` 的当前会话标题与面板首行一致；前 25 行徽标分层为 `[3(current),0,2,2,3,...]`（current 层独立最高，其后 pending > running > plain 单调）；底栏 `.icp-key` 为 `Ctrl+K` / `Ctrl+J` / `Ctrl+H` / `Ctrl+L` / `Ctrl+C`、文案无 vim；合成 `Ctrl+C` 后 `defaultPrevented=true` 且 `navigator.clipboard.writeText` 收到当前选中会话 id ⇒ `copy(visible[active])` 拿到会话行并走到官方动作；Escape 后面板 / 弹层 / 探针全部还原（residual 0）。
+
+边界（别误当已解决）：**合成 `KeyboardEvent` 只能验 DOM 语义与 dispatch 链路**，真人按键的 transient activation、浏览器 / 系统对 `Ctrl+C` 的拦截、mac 侧 `⌘K` 是否被浏览器 UI 吞掉仍需实机采样；复制动作依赖 `contextMenus` 服务与 `session.id/copy` 动作的存在，缺服务时只走裸 clipboard 写入且没有官方 toast；剪贴板在 `api-session` 资源访问控制之外，但 `resolve` 的 provider 会校验会话上下文。
+
 ## 迭代清单（按优先级）
 
 拼音/中英混拼搜索（2026-12-09）、未读优先排序（2026-12-09）、状态徽标与侧栏定位高亮（2026-12-09，v0.1.6）均已完成，机制与取舍见「数据与排序」及上面两节。

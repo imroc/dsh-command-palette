@@ -95,12 +95,13 @@ test('relativeTime renders compact ages', () => {
 });
 
 const keyInfo = (overrides = {}) => {
-  const calls = { active: [], close: 0, choose: [], filter: [] };
+  const calls = { active: [], close: 0, choose: [], filter: [], copy: [] };
   const info = {
     visible: [{ key: 'a' }, { key: 'b' }, { key: 'c' }],
     active: 0,
     close: () => { calls.close++; },
     choose: row => calls.choose.push(row && row.key),
+    copy: row => calls.copy.push(row && row.key),
     cycleFilter: delta => calls.filter.push(delta),
     setActive: fn => calls.active.push(fn(0)),
     input: null,
@@ -154,6 +155,22 @@ test('paletteKey: Ctrl+H / Ctrl+L switch filters in both directions', () => {
   assert.equal(t.paletteKey(event('l', { ctrlKey: true, shiftKey: true }), info), false);
   assert.equal(t.paletteKey(event('h'), info), false);
   assert.deepEqual(calls.filter, [-1, 1]);
+});
+
+test('paletteKey: Ctrl+C copies the selected row, selected text keeps native copy', () => {
+  const { info, calls, event } = keyInfo();
+  assert.equal(t.paletteKey(event('c', { ctrlKey: true }), info), true);
+  assert.deepEqual(calls.copy, ['a']);
+  // A real text selection in the input must still reach the browser's copy.
+  const selected = keyInfo({ input: { selectionStart: 0, selectionEnd: 3 } });
+  assert.equal(t.paletteKey(selected.event('c', { ctrlKey: true }), selected.info), false);
+  assert.deepEqual(selected.calls.copy, []);
+  // Without a copy callback (or with a modifier) the key is not consumed.
+  const noCopy = keyInfo({ copy: undefined });
+  assert.equal(t.paletteKey(noCopy.event('c', { ctrlKey: true }), noCopy.info), false);
+  assert.equal(t.paletteKey(event('c', { ctrlKey: true, metaKey: true }), info), false);
+  assert.equal(t.paletteKey(event('c'), info), false);
+  assert.deepEqual(calls.copy, ['a']);
 });
 
 test('paletteKey: plain typing and IME are never consumed', () => {
@@ -289,17 +306,18 @@ const unreadOptions = (extra = {}) => ({
 
 test('orderSessions marks completionUnread, sorts unread first and keeps filters', () => {
   const rows = t.orderSessions(unreadList, unreadOptions());
-  assert.deepEqual(rows.map(r => r.id), ['u-new', 'u-old', 'r-new', 'r-old']);
-  assert.deepEqual(rows.map(r => r.unread), [true, true, false, false]);
+  // current session is always first; then unread tier, then newest-updatedAt.
+  assert.deepEqual(rows.map(r => r.id), ['r-new', 'u-new', 'u-old', 'r-old']);
+  assert.deepEqual(rows.map(r => r.unread), [false, true, true, false]);
   assert.equal(rows.find(r => r.id === 'r-new').current, true);
   // Status entries for excluded rows must not loosen blank/archived/subagent filters.
   const withSub = t.orderSessions(unreadList, unreadOptions({ includeSubagents: true }));
-  assert.deepEqual(withSub.map(r => r.id), ['sub', 'u-new', 'u-old', 'r-new', 'r-old']);
-  assert.deepEqual(withSub.map(r => r.unread), [true, true, true, false, false]);
+  assert.deepEqual(withSub.map(r => r.id), ['r-new', 'sub', 'u-new', 'u-old', 'r-old']);
+  assert.deepEqual(withSub.map(r => r.unread), [false, true, true, true, false]);
 });
 
 test('orderSessions defends against missing, undefined and non-Map status sources', () => {
-  const expected = ['u-new', 'r-new', 'u-old', 'r-old'];
+  const expected = ['r-new', 'u-new', 'u-old', 'r-old'];
   for (const status of [undefined, null, {}, { get: null }, new Map(), statusMap({}), 'nope']) {
     const rows = t.orderSessions(unreadList, unreadOptions({ status }));
     assert.deepEqual(rows.map(r => r.id), expected);
@@ -315,18 +333,19 @@ test('orderSessions counts only a strict completionUnread === true', () => {
     ['r-old', { completionUnread: true }],
   ]);
   const rows = t.orderSessions(unreadList, unreadOptions({ status }));
-  assert.deepEqual(rows.map(r => r.id), ['u-new', 'r-old', 'r-new', 'u-old']);
-  assert.deepEqual(rows.map(r => r.unread), [true, true, false, false]);
+  assert.deepEqual(rows.map(r => r.id), ['r-new', 'u-new', 'r-old', 'u-old']);
+  assert.deepEqual(rows.map(r => r.unread), [false, true, true, false]);
 });
 
 test('rankRows agrees with orderSessions for an empty query', () => {
   const base = t.orderSessions(unreadList, unreadOptions());
   assert.deepEqual(t.rankRows(base, '', 0).map(r => r.key), base.map(r => r.key));
   assert.deepEqual(t.rankRows(base, '', 2).map(r => r.key), base.slice(0, 2).map(r => r.key));
-  // Non-session rows have no `unread` field; they join the read partition.
+  // Non-session rows have no rank fields: they stay in the last tier, after
+  // current / unread sessions, and keep the old recency tie-break among themselves.
   const mixed = [row('w', 'Workspace', 990), ...base, row('a', 'Action', 0)];
   assert.deepEqual(t.rankRows(mixed, '', 0).map(r => r.key), [
-    'session:u-new', 'session:u-old', 'w', 'session:r-new', 'session:r-old', 'a',
+    'session:r-new', 'session:u-new', 'session:u-old', 'w', 'session:r-old', 'a',
   ]);
 });
 
@@ -353,9 +372,9 @@ test('rankRows keeps unread ahead for a literal/pinyin query, group ranking inta
 
 test('rankRows keeps the unread partition and recency inside a filtered subset', () => {
   const base = t.orderSessions(unreadList, unreadOptions()).map(r => ({ ...r, title: `Report ${r.title}` }));
-  assert.deepEqual(t.rankRows(base, 'report', 0).map(r => r.id), ['u-new', 'u-old', 'r-new', 'r-old']);
-  assert.deepEqual(t.rankRows(base, 'report', 0).map(r => r.unread), [true, true, false, false]);
-  assert.deepEqual(t.rankRows(base, 'report', 3).map(r => r.id), ['u-new', 'u-old', 'r-new']);
+  assert.deepEqual(t.rankRows(base, 'report', 0).map(r => r.id), ['r-new', 'u-new', 'u-old', 'r-old']);
+  assert.deepEqual(t.rankRows(base, 'report', 0).map(r => r.unread), [false, true, true, false]);
+  assert.deepEqual(t.rankRows(base, 'report', 3).map(r => r.id), ['r-new', 'u-new', 'u-old']);
 });
 
 test('rankRows keeps literal > pinyin > filtered, with recency tie-break', () => {
@@ -409,7 +428,8 @@ test('orderSessions exposes pending/failed flags without changing unread ranking
     ['r-old', {}],
   ]);
   const rows = t.orderSessions(unreadList, unreadOptions({ status, errorSessionIds: new Set(['r-old']) }));
-  assert.deepEqual(rows.map(r => r.id), ['u-new', 'u-old', 'r-new', 'r-old']);
+  // current > pending > unread > other status > plain.
+  assert.deepEqual(rows.map(r => r.id), ['r-new', 'u-new', 'u-old', 'r-old']);
   assert.equal(rows.find(r => r.id === 'u-new').pending, true);
   assert.equal(rows.find(r => r.id === 'r-new').failed, true);
   assert.equal(rows.find(r => r.id === 'r-old').failed, true);
@@ -417,7 +437,7 @@ test('orderSessions exposes pending/failed flags without changing unread ranking
   assert.ok(rows.every(r => r.failed === true || r.failed === false));
   // Badge flags never loosen blank/archived/subagent filtering.
   const withSub = t.orderSessions(unreadList, unreadOptions({ status, includeSubagents: true }));
-  assert.deepEqual(withSub.map(r => r.id), ['u-new', 'u-old', 'sub', 'r-new', 'r-old']);
+  assert.deepEqual(withSub.map(r => r.id), ['r-new', 'u-new', 'u-old', 'sub', 'r-old']);
 });
 
 test('workspaceOfSession finds the owning workspace by sessionIds', () => {
@@ -722,4 +742,211 @@ test('opening always starts at the first row and ignores the initial hover', () 
   // beneath the cursor; hover must not steal row 0 until a real pointermove.
   assert.equal(t.allowHoverSelection(true), false);
   assert.equal(t.allowHoverSelection(false), true);
+});
+
+// ------------------------------------------------- five-level session ordering
+const priorityOptions = (extra = {}) => ({
+  archivedSessionIds: [],
+  includeSubagents: false,
+  workspaceLabel: () => 'ws',
+  ...extra,
+});
+
+test('orderSessions pins the current session to recentRank 0 even when stale and plain', () => {
+  const list = {
+    ids: ['cur', 'pending', 'unread', 'running'],
+    byId: {
+      cur: { displayTitle: 'Current', updatedAt: 1 },
+      pending: { displayTitle: 'Pending', updatedAt: 900 },
+      unread: { displayTitle: 'Unread', updatedAt: 800 },
+      running: { displayTitle: 'Running', updatedAt: 700, running: true },
+    },
+  };
+  const status = new Map([
+    ['pending', { pendingInteraction: { kind: 'approval' } }],
+    ['unread', { completionUnread: true }],
+  ]);
+  const rows = t.orderSessions(list, priorityOptions({ currentSessionId: 'cur', status }));
+  assert.deepEqual(rows.map(r => r.id), ['cur', 'pending', 'unread', 'running']);
+  assert.equal(rows[0].current, true);
+  assert.equal(rows[0].recentRank, 0);
+  assert.equal(rows[0].stateRank, 3);
+  assert.ok(rows.slice(1).every(r => r.recentRank === t.SESSION_RECENT_FALLBACK && r.current === false));
+  assert.ok(rows.slice(1).every(r => r.updatedAt > rows[0].updatedAt));
+  // The shared comparator agrees: the current layer wins before any status tier.
+  assert.ok(t.compareRowRank(rows[0], rows[1]) < 0);
+  assert.ok(t.compareRowRank(rows[1], rows[0]) > 0);
+});
+
+test('orderSessions orders MRU hits 1..N and leaves misses at the fallback rank', () => {
+  const list = {
+    ids: ['s1', 's2', 's3', 's4'],
+    byId: {
+      s1: { displayTitle: 'One', updatedAt: 900 },
+      s2: { displayTitle: 'Two', updatedAt: 800 },
+      s3: { displayTitle: 'Three', updatedAt: 100 },
+      s4: { displayTitle: 'Four', updatedAt: 700 },
+    },
+  };
+  const recent = ['s3', 's1'];
+  const rows = t.orderSessions(list, priorityOptions({ recentSessionIds: recent }));
+  // s3 is MRU-first despite being the stalest; misses keep the updatedAt tie-break.
+  assert.deepEqual(rows.map(r => r.id), ['s3', 's1', 's2', 's4']);
+  assert.deepEqual(rows.map(r => r.recentRank),
+    [1, 2, t.SESSION_RECENT_FALLBACK, t.SESSION_RECENT_FALLBACK]);
+  assert.ok(rows.every(r => r.stateRank === 3 && r.current === false));
+  // recentSessionRank reports the raw MRU index; 0 in a row is reserved for current.
+  assert.equal(t.recentSessionRank(recent, 's3'), 0);
+  assert.equal(t.recentSessionRank(recent, 's1'), 1);
+  assert.equal(t.recentSessionRank(recent, 's2'), t.SESSION_RECENT_FALLBACK);
+  assert.equal(t.recentSessionRank(undefined, 's3'), t.SESSION_RECENT_FALLBACK);
+  assert.equal(t.recentSessionRank({}, 's3'), t.SESSION_RECENT_FALLBACK);
+  // The MRU layer is compared before the state layer, so a pending miss stays behind.
+  const status = new Map([['s2', { pendingInteraction: { kind: 'approval' } }]]);
+  const withStatus = t.orderSessions(list, priorityOptions({ recentSessionIds: recent, status }));
+  assert.deepEqual(withStatus.map(r => r.id), ['s3', 's1', 's2', 's4']);
+  assert.equal(withStatus[2].stateRank, 0);
+  assert.ok(t.compareRowRank(withStatus[0], withStatus[2]) < 0);
+});
+
+test('pushRecentSession dedupes, caps and shrugs off bad input', () => {
+  const original = ['a', 'b', 'c'];
+  assert.deepEqual(t.pushRecentSession(original, 'd', 30).map(id => id), ['d', 'a', 'b', 'c']);
+  // Reopening 'b' moves it to the front instead of duplicating it.
+  assert.deepEqual(t.pushRecentSession(original, 'b', 30), ['b', 'a', 'c']);
+  assert.deepEqual(original, ['a', 'b', 'c']); // no mutation
+  assert.deepEqual(t.pushRecentSession(original, 'd', 2), ['d', 'a']);
+  assert.deepEqual(t.pushRecentSession(original, 'd', 0), ['d', 'a', 'b', 'c']);
+  // The default cap applies when limit is not positive.
+  const full = Array.from({ length: t.SESSION_RECENT_LIMIT }, (_, i) => `s${i}`);
+  const capped = t.pushRecentSession(full, 'new', t.SESSION_RECENT_LIMIT);
+  assert.equal(capped.length, t.SESSION_RECENT_LIMIT);
+  assert.equal(capped[0], 'new');
+  assert.equal(capped.includes(`s${t.SESSION_RECENT_LIMIT - 1}`), false);
+  assert.equal(t.pushRecentSession(full, 's5', t.SESSION_RECENT_LIMIT)[0], 's5');
+  assert.equal(t.pushRecentSession(full, 's5', t.SESSION_RECENT_LIMIT).filter(id => id === 's5').length, 1);
+  // Invalid ids return a copy of the original array; bad `recent` never throws.
+  for (const bad of [undefined, null, 0, 1, {}, '', true]) {
+    const copy = t.pushRecentSession(original, bad, 30);
+    assert.deepEqual(copy, original);
+    assert.notStrictEqual(copy, original);
+  }
+  for (const recent of [undefined, null, 0, 'x', {}]) {
+    assert.deepEqual(t.pushRecentSession(recent, 'ok', 2), ['ok']);
+  }
+  assert.deepEqual(t.pushRecentSession(null, 7, 2), []);
+});
+
+test('orderSessions strictly layers pending > unread > running|failed > plain', () => {
+  const list = {
+    ids: ['p-new', 'p-old', 'u-new', 'u-old', 'f-new', 'r-old', 'n-new', 'n-old'],
+    byId: {
+      'p-new': { displayTitle: 'Pending new', updatedAt: 20 },
+      'p-old': { displayTitle: 'Pending old', updatedAt: 10 },
+      'u-new': { displayTitle: 'Unread new', updatedAt: 900 },
+      'u-old': { displayTitle: 'Unread old', updatedAt: 800 },
+      'f-new': { displayTitle: 'Failed new', updatedAt: 700 },
+      'r-old': { displayTitle: 'Running old', updatedAt: 600, running: true },
+      'n-new': { displayTitle: 'Plain new', updatedAt: 999 },
+      'n-old': { displayTitle: 'Plain old', updatedAt: 998 },
+    },
+  };
+  const status = new Map([
+    ['p-new', { pendingInteraction: { kind: 'approval' }, completionUnread: true, completionFailed: true }],
+    ['p-old', { pendingInteraction: {} }],
+    ['u-new', { completionUnread: true, completionFailed: true }],
+    ['u-old', { completionUnread: true }],
+    ['f-new', { completionFailed: true }],
+  ]);
+  // No current and no MRU hits: every row shares the fallback recentRank.
+  const rows = t.orderSessions(list, priorityOptions({ status, errorSessionIds: new Set(['r-old']) }));
+  assert.deepEqual(rows.map(r => r.id),
+    ['p-new', 'p-old', 'u-new', 'u-old', 'f-new', 'r-old', 'n-new', 'n-old']);
+  assert.deepEqual(rows.map(r => r.stateRank), [0, 0, 1, 1, 2, 2, 3, 3]);
+  assert.ok(rows.every(r => r.recentRank === t.SESSION_RECENT_FALLBACK && r.current === false));
+  // Within a layer updatedAt descends; across layers even the stalest pending wins.
+  assert.ok(rows[0].updatedAt > rows[1].updatedAt);
+  assert.ok(rows[0].updatedAt < rows[6].updatedAt);
+  assert.ok(t.compareRowRank(rows[0], rows[6]) < 0);
+  // sessionStateRank normalizes bare rows and ignores non-boolean lookalikes.
+  const bare = { key: 'action:x', kind: 'action', title: 'x', detail: '', keywords: '', updatedAt: 0 };
+  assert.equal(t.sessionStateRank({}), 3);
+  assert.equal(t.sessionStateRank(bare), 3);
+  assert.equal(t.sessionStateRank({ ...bare, pending: 1, unread: 'true', running: 1, failed: 'yes' }), 3);
+  assert.equal(t.sessionStateRank({ pending: true, unread: true, running: true }), 0);
+  assert.equal(t.sessionStateRank({ unread: true, running: true }), 1);
+  assert.equal(t.sessionStateRank({ failed: true }), 2);
+  // compareRowRank derives the same ranks for rows without rank fields.
+  assert.equal(t.compareRowRank(bare, rows[7]), 0);
+  assert.equal(t.compareRowRank({ current: 1, recentRank: '0', stateRank: '0' }, bare), 0);
+  assert.equal(t.compareRowRank(rows[6], rows[7]), 0);
+});
+
+test('rankRows agrees with orderSessions for an empty query, bare rows stay in the last tier', () => {
+  const list = {
+    ids: ['cur', 'mru', 'p', 'u', 'plain'],
+    byId: {
+      cur: { displayTitle: 'Current', updatedAt: 1 },
+      mru: { displayTitle: 'MRU', updatedAt: 2 },
+      p: { displayTitle: 'Pending', updatedAt: 900 },
+      u: { displayTitle: 'Unread', updatedAt: 800 },
+      plain: { displayTitle: 'Plain', updatedAt: 999 },
+    },
+  };
+  const status = new Map([
+    ['p', { pendingInteraction: { kind: 'approval' } }],
+    ['u', { completionUnread: true }],
+  ]);
+  const base = t.orderSessions(list, priorityOptions({ currentSessionId: 'cur', recentSessionIds: ['mru'], status }));
+  const keys = base.map(r => r.key);
+  assert.deepEqual(keys, [
+    'session:cur', 'session:mru', 'session:p', 'session:u', 'session:plain',
+  ]);
+  assert.deepEqual(t.rankRows(base, '', 0).map(r => r.key), keys);
+  assert.deepEqual(t.rankRows(base, '', 3).map(r => r.key), keys.slice(0, 3));
+  // Bare non-session rows carry no rank fields: fallback recentRank, stateRank 3.
+  const bare = [
+    { key: 'action:x', kind: 'action', title: 'x', detail: '', keywords: '', updatedAt: 0 },
+    { key: 'action:y', kind: 'action', title: 'y', detail: '', keywords: '', updatedAt: 50 },
+    { key: 'action:z', kind: 'action', title: 'z', detail: '', keywords: '', updatedAt: 10 },
+  ];
+  assert.ok(bare.every(r => t.sessionStateRank(r) === 3));
+  assert.equal(t.compareRowRank(base[4], bare[0]), 0);
+  assert.ok(t.compareRowRank(base[0], bare[0]) < 0);
+  const mixed = [bare[0], ...base.slice(0, 2), bare[1], ...base.slice(2), bare[2]];
+  const ordered = t.rankRows(mixed, '', 0);
+  assert.deepEqual(ordered.map(r => r.key), [
+    'session:cur', 'session:mru', 'session:p', 'session:u', 'session:plain',
+    'action:y', 'action:z', 'action:x',
+  ]);
+  // Session order and bare-row internal order are both unchanged (zero impact).
+  assert.deepEqual(ordered.filter(r => r.kind === 'session').map(r => r.key), t.rankRows(base, '', 0).map(r => r.key));
+  assert.deepEqual(ordered.filter(r => r.key.startsWith('action:')).map(r => r.key),
+    t.rankRows(bare, '', 0).map(r => r.key));
+  assert.deepEqual(t.rankRows(mixed, '', 5).map(r => r.key), ordered.slice(0, 5).map(r => r.key));
+});
+
+test('rankRows keeps the state partition for a literal query without touching scoreRow', () => {
+  const list = {
+    ids: ['p', 'lit'],
+    byId: {
+      p: { displayTitle: 'Unrelated pending', updatedAt: 10, cwd: '/data/abc' },
+      lit: { displayTitle: 'abc project', updatedAt: 900 },
+    },
+  };
+  const status = new Map([['p', { pendingInteraction: { kind: 'approval' } }]]);
+  const rows = t.orderSessions(list, priorityOptions({ status }));
+  const query = 'abc';
+  // The plain row is a literal title prefix (5), the pending row only a keywords hit.
+  assert.ok(t.scoreRow(rows[1], query) > t.scoreRow(rows[0], query));
+  assert.ok(t.scoreRow(rows[0], query) > 0);
+  assert.deepEqual(rows.map(r => r.stateRank), [0, 3]);
+  assert.ok(t.compareRowRank(rows[0], rows[1]) < 0);
+  assert.deepEqual(t.rankRows(rows, query, 0).map(r => r.id), ['p', 'lit']);
+  assert.deepEqual(t.rankRows(rows, query, 1).map(r => r.id), ['p']);
+  // The partition is not a score bonus: scoring ignores rank/badge fields.
+  const naked = row('x', rows[1].title, rows[1].updatedAt, { detail: rows[1].detail, keywords: rows[1].keywords });
+  assert.equal(t.scoreRow(rows[1], query), t.scoreRow(naked, query));
+  assert.equal(t.scoreRow({ ...naked, current: true, recentRank: 0, stateRank: 0, pending: true }, query),
+    t.scoreRow(naked, query));
 });
