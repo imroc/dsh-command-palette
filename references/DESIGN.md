@@ -198,6 +198,31 @@ v0.1.1 修好面板后，用户反馈 ↑↓ 不能选、Esc 不能退出，而�
 
 边界（别误当已解决）：**合成 `KeyboardEvent` 只能验 DOM 语义与 dispatch 链路**，真人按键的 transient activation、浏览器 / 系统对 `Ctrl+C` 的拦截、mac 侧 `⌘K` 是否被浏览器 UI 吞掉仍需实机采样；复制动作依赖 `contextMenus` 服务与 `session.id/copy` 动作的存在，缺服务时只走裸 clipboard 写入且没有官方 toast；剪贴板在 `api-session` 资源访问控制之外，但 `resolve` 的 provider 会校验会话上下文。
 
+## 会话编号与 Ctrl+数字直达（v0.1.15）
+
+用户需求：「搜索会话面板页面，按下拉顺序，从第 2 个开始编号（第 1 个默认是当前选中的会话，直接不需要编号），起始编号为 1，按 `Ctrl + 编号` 可以直接打开对应会话而无需过滤或上下翻去定位，提升会话跳转效率」。这里的「下拉顺序」就是面板 `rankRows` 后的 `visible`（打开时 `nextActiveOnOpen()` 把 active 重置为 0，所以第 1 行就是默认选中的当前会话；五级排序的 current 层也保证它排最前）。
+
+### 编号是可见行的属性，不是数据行的属性
+
+纯函数 `jumpTargets(visible, max = 9)` 从 `visible[1]` 起按序收集 `kind === 'session'` 的行，跳过非会话行（**不占号**），最多 9 个；编号 n 对应 `out[n-1]`。要点：
+
+- **第 1 行永不编号**：它是默认选中的当前会话，按 `Ctrl+数字` 没有意义；`all` 分类里第 1 行仍是 current 会话（current 层 rank 0 最高）。
+- **编号按可见顺序**：`visible` 是 `rankRows(rows, query, limit)` 的结果，所以有 query 时编号跟着过滤后的下拉顺序走，不固定在原始 50 行上；切分类、输入、状态变化都会让编号重新计算（`jumpRows` / `jumpNumbers` 是 `useMemo(..., [visible])`）。
+- **单个数字键 = 1..9**：`Ctrl+0` / 多位数 / 带 meta/alt/shift / 无 jump 回调都放行；`jump(number)` 返回 false（该编号没有目标）时 `handled = false`，不吞掉一个死组合。数字分支放在 `paletteKey` 的 `Ctrl+C` 之后、←→ 之前，沿用既有 `ctrl` 判据与 window capture 消费语义（`preventDefault` + `stopPropagation` + `stopImmediatePropagation`）。
+- 组件 keydown effect 传 `jump`，命中 `jumpRows[number-1]` 后复用 `choose(target)`（`actions.execute` → `uiWorkspace.openSession` / `recordRecentSession` / `revealSession` + `close()`），不新开执行路径；`jumpRows` 进 effect 依赖。
+
+### 显示与零 manifest 变更
+
+行首加固定宽度 `.icp-index`（18px、右对齐、tabular-nums、`data-set=true` 时用 `--dsw-alias-state-business-primary` 加粗）；**每一行都渲染这个槽**，第 1 行与无编号行内容为空串，保证图标/标题不因编号出现而左右漂移（延续 v0.1.13 时间槽固定宽的对齐思路）。底栏加第四组键帽 `Ctrl+1…9` + `footer.jump`（en `jump to session` / zh `直达会话`），仅在 `jumpRows.length > 0` 时出现，`footer` 仍不出现 vim 字样。字典、CSS、纯函数、组件全在 `lib/client.js`，`plugin.inject` 与 `package.json` 的 `dsh.client.inject` 都没动 ⇒ 零 manifest 变更，`link:` 刷新即生效、不需要重启宿主。
+
+### 验证
+
+`__test` 增 `jumpTargets`；新增 3 条单测（`jumpTargets` 语义与 9 上限/非法入参、`paletteKey` 的 Ctrl+1..9 分支与放行条件、CSS 编号槽），**70/70 全绿**。
+
+BrowserSkill 路线 1（mac Chrome 后台 Agent Window 标签，`http://127.0.0.1:3081`）实证：boot 载荷 `client.js&rev=64e5603a8a50` 含 `jumpTargets` / `footer.jump` / `.icp-index` / `/^[1-9]$/`；`Meta+K` 打开「会话」分类 50 行、active=0，第 1 行「分析 /data 盘磁盘占用」编号为空，其后 `1..9` 依次对应「dsh自研快捷面板」「下线后检」…，第 11 行起无编号（`setCount=9`）；底栏键帽为 `Ctrl+K`/`Ctrl+J`/`Ctrl+H`/`Ctrl+L`/`Ctrl+C`/`Ctrl+1…9`、文案「直达会话」；`Ctrl+1`（CDP 派发可信输入）后面板关闭、`[data-shortcut-modal]` 归零、页面标题变成「dsh自研快捷面板 — DeepSeek Harness」，即编号 1 对应的会话被直接打开；验证结束 `bsk close` 关掉该 session，状态残留 0。
+
+边界（别误当已解决）：`bsk press` 是 CDP 派发到渲染器、**绕过浏览器 UI / 系统级 accelerator** —— Chrome 在 Windows/Linux 用 `Ctrl+1..8` 切换标签页、macOS 也可能被输入法 / Spaces 占用，真人按 `Ctrl+数字` 能否送达 DOM keydown 仍需实机采样（与 ⌘K 的边界同类）；若被吞，只能换成不与浏览器冲突的组合（如 `⌃⌘数字` 走 `registerFixed` 或给面板内数字加修饰键），属后续改动。另外 9 是单数字键的上限，第 10 个及以后的会话仍需方向键 / 搜索；`all` 分类里非会话行不占号但会出现在编号行之间，编号列只标会话行；编号是页面级瞬态视图属性，不写 Host 存储、不跨设备。
+
 ## 迭代清单（按优先级）
 
 拼音/中英混拼搜索（2026-12-09）、未读优先排序（2026-12-09）、状态徽标与侧栏定位高亮（2026-12-09，v0.1.6）均已完成，机制与取舍见「数据与排序」及上面两节。

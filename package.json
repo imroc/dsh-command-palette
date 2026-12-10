@@ -1,6 +1,6 @@
 {
   "name": "@imrocchan/dsh-command-palette",
-  "version": "0.1.14",
+  "version": "0.1.15",
   "description": "A keyboard-first command palette for DeepSeek Harness Web: switch sessions by recency, search workspaces, files and actions from one overlay.",
   "license": "MIT",
   "type": "module",

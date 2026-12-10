@@ -95,13 +95,14 @@ test('relativeTime renders compact ages', () => {
 });
 
 const keyInfo = (overrides = {}) => {
-  const calls = { active: [], close: 0, choose: [], filter: [], copy: [] };
+  const calls = { active: [], close: 0, choose: [], filter: [], copy: [], jump: [] };
   const info = {
     visible: [{ key: 'a' }, { key: 'b' }, { key: 'c' }],
     active: 0,
     close: () => { calls.close++; },
     choose: row => calls.choose.push(row && row.key),
     copy: row => calls.copy.push(row && row.key),
+    jump: number => { calls.jump.push(number); return true; },
     cycleFilter: delta => calls.filter.push(delta),
     setActive: fn => calls.active.push(fn(0)),
     input: null,
@@ -949,4 +950,68 @@ test('rankRows keeps the state partition for a literal query without touching sc
   assert.equal(t.scoreRow(rows[1], query), t.scoreRow(naked, query));
   assert.equal(t.scoreRow({ ...naked, current: true, recentRank: 0, stateRank: 0, pending: true }, query),
     t.scoreRow(naked, query));
+});
+
+// ------------------------------------------ Ctrl+number session jump (v0.1.15)
+const sessionRow = (key, extra = {}) => row(key, `Title ${key}`, 0, { kind: 'session', ...extra });
+
+test('jumpTargets numbers session rows after the first, in visible order', () => {
+  const visible = [
+    sessionRow('session:cur', { current: true }),
+    row('action:x', 'Action', 0, { kind: 'action' }),
+    sessionRow('session:b'),
+    sessionRow('session:c', { pending: true }),
+    row('workspace:w', 'Workspace', 0, { kind: 'workspace' }),
+    sessionRow('session:d'),
+  ];
+  // The first visible row is never numbered; non-session rows do not take a
+  // number, so Ctrl+1 is the second row of the dropdown that is a session.
+  assert.deepEqual(t.jumpTargets(visible).map(r => r.key),
+    ['session:b', 'session:c', 'session:d']);
+  assert.deepEqual(t.jumpTargets(visible.slice(0, 1)), []);
+  assert.deepEqual(t.jumpTargets([]), []);
+  assert.deepEqual(t.jumpTargets(undefined), []);
+  assert.deepEqual(t.jumpTargets(null), []);
+  // Number n targets out[n-1]; the first row is not part of the mapping.
+  const targets = t.jumpTargets(visible);
+  assert.equal(targets[0].key, 'session:b');
+  assert.ok(targets.every(r => r.kind === 'session'));
+  // Single-digit gesture: at most 9 targets, missing input never throws.
+  const long = [sessionRow('session:cur'), ...Array.from({ length: 20 }, (_, i) => sessionRow(`session:s${i}`))];
+  assert.equal(t.jumpTargets(long).length, 9);
+  assert.deepEqual(t.jumpTargets(long, 3).map(r => r.key), ['session:s0', 'session:s1', 'session:s2']);
+});
+
+test('paletteKey: Ctrl+1..9 jumps to a numbered session', () => {
+  const { info, calls, event } = keyInfo();
+  assert.equal(t.paletteKey(event('1', { ctrlKey: true }), info), true);
+  assert.equal(t.paletteKey(event('9', { ctrlKey: true }), info), true);
+  assert.deepEqual(calls.jump, [1, 9]);
+  // Only a bare Ctrl qualifies; 0 and multi-digit strings are not gestures.
+  assert.equal(t.paletteKey(event('0', { ctrlKey: true }), info), false);
+  assert.equal(t.paletteKey(event('10', { ctrlKey: true }), info), false);
+  assert.equal(t.paletteKey(event('1', { ctrlKey: true, metaKey: true }), info), false);
+  assert.equal(t.paletteKey(event('1', { ctrlKey: true, shiftKey: true }), info), false);
+  assert.equal(t.paletteKey(event('1', { ctrlKey: true, altKey: true }), info), false);
+  assert.equal(t.paletteKey(event('1'), info), false);
+  assert.deepEqual(calls.jump, [1, 9]);
+  // No jump callback, or a number with no target, passes the key through.
+  const noJump = keyInfo({ jump: undefined });
+  assert.equal(t.paletteKey(noJump.event('1', { ctrlKey: true }), noJump.info), false);
+  const miss = keyInfo({ jump: () => false });
+  const missed = miss.event('7', { ctrlKey: true });
+  assert.equal(t.paletteKey(missed, miss.info), false);
+  assert.equal(missed.prevented, 0);
+  assert.equal(missed.stopped, 0);
+  assert.equal(missed.immediate, 0);
+  // Existing chords still win and do not double-fire the jump.
+  assert.equal(t.paletteKey(event('c', { ctrlKey: true }), info), true);
+  assert.equal(t.paletteKey(event('k', { ctrlKey: true }), info), true);
+  assert.deepEqual(calls.jump, [1, 9]);
+  assert.deepEqual(calls.copy, ['a']);
+});
+
+test('CSS reserves a fixed-width jump-number slot for every row', () => {
+  assert.match(t.CSS, /\.icp-index\{[^}]*width:18px/);
+  assert.match(t.CSS, /\.icp-index\[data-set=true\]/);
 });
