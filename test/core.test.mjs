@@ -690,6 +690,16 @@ test('the fixed ⌘K action is advertised only on macOS', () => {
   assert.equal(t.fixedShortcutAvailable(undefined), false);
 });
 
+test('time slot is fixed-width and right-aligned so badge dots never shift', () => {
+  // "3m" vs "10m" used to change the width of the content-sized .icp-right,
+  // moving the status badge (and its dot) horizontally between rows.
+  const rule = t.CSS.split('\n').find(line => line.startsWith('.icp-time{'));
+  assert.ok(rule, 'icp-time rule exists');
+  assert.ok(rule.includes('width:32px'));
+  assert.ok(rule.includes('flex:none'));
+  assert.ok(rule.includes('text-align:right'));
+});
+
 test('badge capsule uses a theme-stable border, not the invisible layer background', () => {
   // In the light theme layer-1/2/3 are all #fff (same as the panel), so a
   // background-colored pill vanished on normal rows and appeared only on the

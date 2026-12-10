@@ -148,6 +148,14 @@ v0.1.1 修好面板后，用户反馈 ↑↓ 不能选、Esc 不能退出，而�
 
 修法（零 manifest / inject 变更）：徽标改为 `background:transparent` + `border:1px solid var(--dsw-alias-border-l1)`（浅色 `#0000000a`、深色 `#ffffff0f`，与 `.icp-esc` 徽标同款细边框），`padding:3px 10px` → `2px 9px` 补上 1px 边框让外尺寸基本不变，并加 `line-height:18px` / `box-sizing:border-box` 稳住高度。所有行都有同样的胶囊轮廓，选中行不再特殊；圆点与颜色仍按 `data-tone` 区分状态。`CSS` 暴露 `__test` 并新增 1 测钉住「不得再用 layer 背景」，**59/59 全绿**（原 58 无回归）。边界：本轮只跑 `node --check` / `node --test` 与源码级推演，未做内嵌浏览器 CSSOM 复跑、也未做 mac 真人验收。
 
+## 状态徽标圆点不再随时长位数漂移（v0.1.13）
+
+用户再次反馈「这个状态图标没对齐，看起来没有解决」，截图里三行「● 工作中」的胶囊/圆点整体左移了约 8 CSS px。v0.1.12 修好的胶囊细边框确实三行都在（白行 `#f5f5f5`、选中行 `#d7d9dc`），所以不是那次修复失效，而是**另一个独立成因**：`.icp-right{flex:none;display:flex;gap:10px}` 是内容撑宽的右列，`.icp-main{flex:1}` 把它顶到行右边缘；时间 `relativeTime()` 输出 `3m` / `9m` / `10m`，`font-variant-numeric:tabular-nums` 只保证每位数字等宽、不保证位数相同，`10m` 多一位（约 7 CSS px）就把整列左边缘（也就是徽标与圆点）往左推。截图像素对证：三行时间右边缘恒定，2 字符时间起点比 3 字符时间起点靠右 14 device px（DPR=2），与胶囊左移 16 device px 吻合。
+
+修法（零 manifest / inject 变更）：给时间槽固定宽度并右对齐 `.icp-time{width:32px;flex:none;text-align:right}`，渲染时无条件带 `className:'icp-time'`（没有 `updatedAt` 时内容为空串），让 `.icp-right` 的时间部分恒宽；`width` 取 32px 覆盖 4 字符（`100d` 量级），比 `min-width` 更稳，避免极长时间再次把徽标推走。`CSS` 暴露 `__test` 并新增 1 测钉住固定宽与右对齐，**60/60 全绿**（原 59 无回归）。生效路径：`link:` 客户端半产物 rev 按文件重算，容器侧刷新页面即生效，不需要重启 dsh-web；mac 本机实例是另一份 `~/.dsh` + `link:` 到 mac 本地 clone，需先 `git pull` 再刷新。
+
+边界（别误当已解决）：这只修时间位数这一条成因。`.icp-right` 里的徽标列仍是内容撑宽——一行若有多个徽标（待批准 / 出错 / 未读 / 项目），首个「工作中」徽标仍会被同类 flex 变宽推左；要彻底对齐状态列得把徽标区也做成固定宽右对齐列，属结构性改动，本轮不做。本轮同样只跑 `node --check` / `node --test` 与源码级像素几何推演，未做内嵌浏览器 CSSOM 复跑、也未做 mac 真人验收。
+
 ## 迭代清单（按优先级）
 
 拼音/中英混拼搜索（2026-12-09）、未读优先排序（2026-12-09）、状态徽标与侧栏定位高亮（2026-12-09，v0.1.6）均已完成，机制与取舍见「数据与排序」及上面两节。
