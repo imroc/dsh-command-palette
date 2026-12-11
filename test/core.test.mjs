@@ -1015,3 +1015,40 @@ test('CSS reserves a fixed-width jump-number slot for every row', () => {
   assert.match(t.CSS, /\.icp-index\{[^}]*width:18px/);
   assert.match(t.CSS, /\.icp-index\[data-set=true\]/);
 });
+
+// ------------------------------ closed-palette conversation scroll (v0.1.16)
+const scrollEvent = (key, extra = {}) => ({
+  key, keyCode: 0, isComposing: false,
+  ctrlKey: false, metaKey: false, altKey: false, shiftKey: false,
+  ...extra,
+});
+
+test('scrollDirection maps bare Ctrl+K/J to up/down and guards IME and modifiers', () => {
+  assert.equal(t.scrollDirection(scrollEvent('k', { ctrlKey: true })), -1);
+  assert.equal(t.scrollDirection(scrollEvent('j', { ctrlKey: true })), 1);
+  assert.equal(t.scrollDirection(scrollEvent('K', { ctrlKey: true })), -1);
+  assert.equal(t.scrollDirection(scrollEvent('J', { ctrlKey: true })), 1);
+  for (const extra of [
+    {}, { metaKey: true }, { altKey: true }, { shiftKey: true },
+    { ctrlKey: true, metaKey: true }, { ctrlKey: true, shiftKey: true },
+  ]) {
+    assert.equal(t.scrollDirection(scrollEvent('k', extra)), 0);
+    assert.equal(t.scrollDirection(scrollEvent('j', extra)), 0);
+  }
+  assert.equal(t.scrollDirection(scrollEvent('k', { ctrlKey: true, isComposing: true })), 0);
+  assert.equal(t.scrollDirection(scrollEvent('Process', { ctrlKey: true })), 0);
+  assert.equal(t.scrollDirection(scrollEvent('j', { ctrlKey: true, keyCode: 229 })), 0);
+  assert.equal(t.scrollDirection(scrollEvent('h', { ctrlKey: true })), 0);
+  assert.equal(t.scrollDirection(scrollEvent('1', { ctrlKey: true })), 0);
+});
+
+test('closed-palette scroll and open-palette selection use the same bare-ctrl gesture', () => {
+  // When the palette is open, paletteKey still moves the selection with the
+  // same keys; the scroll effect returns early on store.open and never fires.
+  const { info, calls, event } = keyInfo();
+  assert.equal(t.paletteKey(event('k', { ctrlKey: true }), info), true);
+  assert.equal(t.paletteKey(event('j', { ctrlKey: true }), info), true);
+  assert.deepEqual(calls.active, [2, 1]);
+  assert.equal(t.scrollDirection(scrollEvent('k', { ctrlKey: true })),
+    -t.scrollDirection(scrollEvent('j', { ctrlKey: true })));
+});

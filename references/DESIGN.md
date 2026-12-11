@@ -223,6 +223,42 @@ BrowserSkill 路线 1（mac Chrome 后台 Agent Window 标签，`http://127.0.0.
 
 边界（别误当已解决）：`bsk press` 是 CDP 派发到渲染器、**绕过浏览器 UI / 系统级 accelerator** —— Chrome 在 Windows/Linux 用 `Ctrl+1..8` 切换标签页、macOS 也可能被输入法 / Spaces 占用，真人按 `Ctrl+数字` 能否送达 DOM keydown 仍需实机采样（与 ⌘K 的边界同类）；若被吞，只能换成不与浏览器冲突的组合（如 `⌃⌘数字` 走 `registerFixed` 或给面板内数字加修饰键），属后续改动。另外 9 是单数字键的上限，第 10 个及以后的会话仍需方向键 / 搜索；`all` 分类里非会话行不占号但会出现在编号行之间，编号列只标会话行；编号是页面级瞬态视图属性，不写 Host 存储、不跨设备。
 
+## 面板关闭时 Ctrl+K/J 平滑滚动会话（v0.1.16）
+
+用户需求：「在会话页面且没有弹出快捷面板的情况下，按 `ctrl+k/j` 可以实现当前会话的上下平滑快速滚动（不管当前光标有没有在输入框）」。
+
+### 判定与键盘层
+
+`apply` 里新增一个 `ctx.effect`（`'imroc-palette: conversation scroll'`），在 **window capture** 阶段挂原生 keydown 监听，与面板键盘同款：window capture 先于任何聚焦的 input/textarea/contenteditable 收到事件，所以「不管光标有没有在输入框」天然成立，消费后输入框也不会收到 emacs 式 `Ctrl+K`（删除到行尾）。纯函数 `scrollDirection(event)` 复用 `paletteKey` 的裸 ctrl 判据（`ctrlKey === true && !metaKey && !altKey && !shiftKey`）与 IME guard（`isComposing` / `Process` / `keyCode 229`），`k → -1`、`j → +1`、其余 0。
+
+三重边界判定，任一不满足就放行、不消费：
+
+1. **面板未弹出**：直接读 `store.getSnapshot().open`（同一个 store，比查 DOM 可靠）。面板打开时该监听 return，面板组件自己的 window capture effect 继续消费 `Ctrl+K/J` 做上下选择。
+2. **在会话页面**：官方会话滚动容器带稳定属性 `[data-conversation-scroll]`（实测 `clientHeight=1195`、`scrollHeight=4178`，class 是 CSS Modules hash `wSkVaW_scrollBody`，**不依赖**）；要求 `clientHeight > 0`。侧栏滚动容器是另一个 `[data-sidebar-scrollport]`，不会被误滚。
+3. **其它官方弹层**：若存在 `[data-shortcut-modal]` 且值不是 `palette`，说明设置/快捷键等弹层打开，放行交给它自己处理。
+
+消费时 `preventDefault()` + `stopPropagation()` + `stopImmediatePropagation()`，与 `paletteKey` 一致，避免 window bubble 的官方 `registry.dispatch` 重复触发。
+
+### 滚动参数
+
+`step = max(120, round(clientHeight * 0.6))`，`scrollport.scrollBy({ top: dir * step, behavior: 'smooth' })`；`prefers-reduced-motion: reduce` 时降级 `behavior:'auto'`，没有 `scrollBy` 的实现兜底改 `scrollTop +=`。用浏览器原生 smooth 而不是自己写 rAF 动画：连续按住产生的 `repeat` 事件不排除，浏览器会把多次 smooth 合并成一条到新目标的动画，连按即「平滑且越按越快」；虚拟列表在滚动中改变 `scrollHeight` 也由浏览器处理，插件不维护任何滚动状态。改动全在 `lib/client.js`（纯函数 + `ctx.effect`），`plugin.inject` 与 `package.json` 的 `dsh.client.inject` 都没动 ⇒ 零 manifest 变更，`link:` 刷新即生效、不需要重启宿主。
+
+### 验证
+
+`__test` 增 `scrollDirection`；新增 2 条单测（裸 ctrl/IME/修饰键/其它键的方向语义、与面板打开时 `paletteKey` 的同一手势口径），**72/72 全绿**。
+
+BrowserSkill 路线 1（mac Chrome 后台 Agent Window 标签，`http://127.0.0.1:3081`）实证：刷新后 boot `client.js&rev=530369132afd` 含 `scrollDirection` / `data-conversation-scroll` / `imroc-palette: conversation scroll`；容器 `clientHeight=1195`、`max=3487`，`step=717`：
+
+| 场景 | 结果 |
+| --- | --- |
+| 合成 `Ctrl+K` | `defaultPrevented=true`，scrollTop 3487 → 2770 |
+| 焦点在 composer 的 `[contenteditable=true]` 再合成 `Ctrl+J` | `defaultPrevented=true`，2770 → 3487，焦点仍在输入框 |
+| 面板打开后合成 `Ctrl+K` | scrollTop 保持 3487，面板 active 0 → 49（仍是上下选择） |
+| CDP 真键 `Ctrl+K`（`bsk press`） | 3487 → 2770，面板未打开 |
+| CDP 真键 `Ctrl+J`，焦点在输入框 | 2770 → 3487，焦点仍在输入框、内容未被改动 |
+
+边界（别误当已解决）：CDP 派发仍绕过浏览器 UI / 系统级 accelerator（`Ctrl+K` 在 macOS 不是浏览器级保留键、风险较低，但输入法或系统快捷键可能占用，真人按键仍需实机采样）；`[data-conversation-scroll]` 是 rc.5 官方稳定属性，升级宿主后要复核；其它弹层 / 非会话页面一律放行；`repeat` 连续滚动的观感依赖浏览器 smooth 合并策略，未做逐帧采样。验证后 `bsk close`，无标签残留。
+
 ## 迭代清单（按优先级）
 
 拼音/中英混拼搜索（2026-12-09）、未读优先排序（2026-12-09）、状态徽标与侧栏定位高亮（2026-12-09，v0.1.6）均已完成，机制与取舍见「数据与排序」及上面两节。
