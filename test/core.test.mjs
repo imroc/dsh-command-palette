@@ -1055,20 +1055,63 @@ test('composerFocusKey accepts only bare Ctrl+I and guards IME', () => {
   assert.equal(t.scrollDirection(scrollEvent('i', { ctrlKey: true })), 0);
 });
 
-test('findScrollport prefers the official anchor, then a scrollable ancestor', () => {
+test('findScrollport prefers the official anchor, then the conversation body', () => {
   const anchor = { clientHeight: 900 };
-  const doc = { querySelector: () => anchor, activeElement: null, body: {}, documentElement: {}, defaultView: null };
-  assert.equal(t.findScrollport(doc, null), anchor);
+  const doc = {
+    querySelectorAll: () => [anchor], querySelector: () => null,
+    activeElement: null, body: {}, documentElement: {}, defaultView: null,
+  };
+  assert.equal(t.findScrollport(doc), anchor);
+  // A zero-height anchor is skipped; a later visible one still wins.
+  const visible = { clientHeight: 700 };
+  assert.equal(t.findScrollport({ ...doc, querySelectorAll: () => [{ clientHeight: 0 }, visible] }), visible);
+  // No anchor: derive the scrollport from official conversation markers only.
   const body = { parentElement: null };
-  const parent = { clientHeight: 800, scrollHeight: 2000, parentElement: body };
-  const child = { nodeType: 1, clientHeight: 20, scrollHeight: 20, parentElement: parent };
+  const scrollBody = { clientHeight: 800, scrollHeight: 2000, parentElement: body };
+  const marker = { parentElement: scrollBody };
   const doc2 = {
-    querySelector: () => null, activeElement: child, body, documentElement: {},
+    querySelectorAll: () => [], querySelector: () => marker,
+    activeElement: null, body, documentElement: {},
     defaultView: { getComputedStyle: () => ({ overflowY: 'auto' }) },
   };
-  assert.equal(t.findScrollport(doc2, child), parent);
-  // A zero-height official anchor is not usable, so the fallback runs.
-  assert.equal(t.findScrollport({ ...doc2, querySelector: () => ({ clientHeight: 0 }) }, child), parent);
+  assert.equal(t.findScrollport(doc2), scrollBody);
+  assert.equal(t.findScrollport({ ...doc2, querySelectorAll: () => [{ clientHeight: 0 }] }), scrollBody);
+});
+
+test('findScrollport never picks a scrollable card/sidebar from event.target (v0.1.18)', () => {
+  const body = { parentElement: null };
+  const sidebar = { clientHeight: 900, scrollHeight: 1600, parentElement: body };
+  const cardWrap = { clientHeight: 300, scrollHeight: 900, parentElement: sidebar };
+  const tableCell = { nodeType: 1, clientHeight: 20, scrollHeight: 20, parentElement: cardWrap };
+  const doc = {
+    querySelectorAll: () => [], querySelector: () => null,
+    activeElement: tableCell, body, documentElement: {},
+    defaultView: { getComputedStyle: () => ({ overflowY: 'auto' }) },
+  };
+  // Without official conversation markers there is nothing safe to scroll.
+  assert.equal(t.findScrollport(doc, tableCell), null);
+  // With the official anchor present, a target deep inside a genui table still
+  // scrolls the conversation, never the table wrap or the sidebar.
+  const anchor = { clientHeight: 900 };
+  assert.equal(t.findScrollport({ ...doc, querySelectorAll: () => [anchor] }, tableCell), anchor);
+});
+
+test('emitReadingIntent sends only a non-bubbling scroll key to the scrollport (v0.1.18)', () => {
+  const dispatched = [];
+  class FakeKeyboardEvent {
+    constructor(type, options) { Object.assign(this, { type }, options); }
+  }
+  const scrollport = { dispatchEvent: ev => { dispatched.push(ev); return true; } };
+  const doc = { defaultView: { KeyboardEvent: FakeKeyboardEvent } };
+  assert.equal(t.emitReadingIntent(doc, scrollport), true);
+  assert.equal(dispatched.length, 1);
+  assert.equal(dispatched[0].type, 'keydown');
+  assert.equal(dispatched[0].key, 'ArrowDown'); // one of the host's SCROLL_KEYS
+  assert.equal(dispatched[0].bubbles, false);  // never reaches React/bubble handlers
+  assert.equal(dispatched[0].cancelable, false);
+  assert.equal(t.emitReadingIntent({ defaultView: null }, scrollport), false);
+  assert.equal(t.emitReadingIntent(doc, null), false);
+  assert.equal(dispatched.length, 1);
 });
 
 test('closed-palette scroll and open-palette selection use the same bare-ctrl gesture', () => {

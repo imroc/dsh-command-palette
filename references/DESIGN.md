@@ -287,6 +287,37 @@ BrowserSkill 路线 1（mac Chrome 后台 Agent Window 标签，`http://127.0.0.
 
 BrowserSkill 路线 1（mac Chrome 后台 Agent Window 标签）实证：刷新后 boot `client.js&rev=784f8632e310` 含 `composerFocusKey` / `findScrollport` / `data-composer-input`；焦点在 `BUTTON` 时合成 `Ctrl+I` → `defaultPrevented=true`、`document.activeElement` 变成 `[data-composer-input="true"]`；临时注入常驻 `data-shortcut-modal="sidebar"`（焦点不在其中）后合成 `Ctrl+K` 仍 `defaultPrevented=true`，证明加固后不再误放行，探针元素随即移除。`Ctrl+I` 的 CDP 真键（`bsk press`）因页面一直「深度求索中」导致 strict observation 反复变化而被安全策略拒绝，未做真键验收 —— 合成事件只验 DOM 语义，`Ctrl+K/J` 的 CDP 真键证据见 v0.1.16 节；验证后 `bsk close`，无标签残留。
 
+## 滚动被官方阅读状态机撤销（v0.1.18）
+
+用户第三次反馈：「ctrl+k/j 有时还是可能失效，但不清楚触发条件，上次发现时每次按 ctrl+k/j 只是 genui 插件生成的表格中的某一行会闪一下，不实际上下翻」。这条线索把「整页放行」与「滚错容器」两个方向都收窄了。
+
+### 先排除一个错误假设：不是 genui 抢键、也不是滚错容器
+
+装机版 `@changfenhuang/dsh-genui/lib/client.js`（1,123,513 B，v0.17.0）里 `stopImmediatePropagation` 0 处、`KeyK`/`KeyJ` 0 处、`registerFixed`/`observeFixedInput`/`shortcuts`/`fixedCatalog`/`vim` 0 处；`ctrlKey` 只有 14 处，全是 React 合成事件规范化、wheel 缩放、matplotlib plot 的 `if(!t.metaKey&&!t.ctrlKey)`、`onKeyDown` 里的 `Ctrl+Enter` 之类；`addEventListener('keydown')` 只有 floating-ui 的 Tab 焦点管理、image dialog 的 Escape。没有全局 Ctrl+K/J 表格行导航。genui 表格的 `.V1MMBW_tableWrap{overflow-x:auto}` 确实让 computed `overflowY` 变成 `auto`（CSS Overflow 规范），但实测 `clientHeight === scrollHeight === 166`，不满足 `findScrollport` 的 `scrollHeight > clientHeight + 20` 兜底条件，不会被误选。
+
+探针（在当前会话页，页面里就有含 `table` 的 `dsh-ui` 视觉卡）：`window` capture / `document` capture / `window` bubble 三层记录 `defaultPrevented`、焦点、模态属性、scrollTop；`MutationObserver` 盯表格区；hook `Element.prototype.scrollBy` 记录每次调用的目标与参数。结果：正常态下从 `body` 或 `table tbody tr td` 派发合成 `Ctrl+K/J`，`scrollBy` 都命中 `[data-conversation-scroll]`（`wSkVaW_scrollBody`，`top:±717`，`behavior:'auto'` 因该标签 `prefers-reduced-motion: reduce`），`defaultPrevented=true`，三层探针都收不到事件——我们自己的 `consume` 里 `stopImmediatePropagation` 会静音后注册的同节点监听、`stopPropagation` 会挡住 document capture 与 bubble，所以 genui 表格根本收不到按键。把锚点临时 `display:none`（`clientHeight=0`）才会出现 `defaultPrevented=false`、无 `scrollBy`、三层探针都收到事件，事件被放行到表格层。也就是说「闪一下」不是按键被表格键盘导航接走。
+
+### 真实根因：官方 chat viewport 把未经「阅读意图」的滚动撤销了
+
+关键实证：把 `[data-conversation-scroll]` 的 `scrollTop` 设到底部 9461，2 秒后被官方**拉回 7023**（一个阅读参考行）；而先向 scrollport 派发一个官方认可的阅读意图（合成 `keydown`、`key:'ArrowDown'`、`bubbles:false`、`cancelable:false`）再 `Ctrl+J`，`7023 → 7740` 且 2 秒后保持不动。
+
+源码依据（装机 rc.5，`@deepseek-ai/dsh-client-ui-chat`）：`src/client/chat/use-chat-viewport.ts` 定义 `READING_INTENTS = ['wheel','touchstart','pointerdown','keydown','beforematch']` 与 `SCROLL_KEYS = new Set(['ArrowUp','ArrowDown','PageUp','PageDown','Home','End',' '])`，`ChatViewport.onIntent` 以 `{passive:true,capture:true}` 挂在 scroller 上，对 `keydown` 只认 `SCROLL_KEYS`，且跳过 `[data-composer-seat]` 内的目标；`src/client/chat/use-chat-scroll.ts` 接 `intent: () => { cancelPendingFollow(); reading.interruptFollow() }`；`src/client/chat/use-scroll-follow.ts` 的 `ScrollFollow` 负责跟随尾部；`ChatView.tsx` 用 `data-chat-following-tail` 暴露跟随状态；`ChatViewport.reclaimBelow()` / `readingReference()` 会把 scrollTop 拉回阅读参考行。裸 `Ctrl+K/J` 不在 `SCROLL_KEYS`，因此我们的 `scrollBy` 没有解除官方的 follow/保持，下一帧被官方的 reclaim/follow 覆盖——视觉上就是「某一行闪一下，不实际上下翻」。`pointerdown` 是 `READING_INTENTS` 之一，所以「重新用鼠标点一些地方又可以了」；只有会话运行中内容持续增长、官方跟随/保持活跃时才明显，所以「有时失效、不清楚触发条件」。这与 v0.1.17 写的「scroll anchoring 抵消」不是同一件事：这里是官方 React 状态机主动 `scrollTop = top` 覆盖，不是浏览器 anchoring。
+
+### 修法（零 manifest 变更，全在 `lib/client.js`）
+
+1. 新增纯函数 `emitReadingIntent(doc, scrollport)`：滚动前在 scrollport 上派发一个 `keydown`、`key:'ArrowDown'`、`bubbles:false`、`cancelable:false` 的合成事件，走官方 `READING_INTENTS`/`SCROLL_KEYS` 通道让状态机先释放 pin，再 `scrollBy`。合成事件没有 trusted 默认动作，不会真的触发方向键导航；`bubbles:false` 让它到不了 React 的 bubble handler；我们自己的 window capture 监听对 `ArrowDown` 判定 `dir === 0` 直接放行，不会自锁。
+2. `findScrollport(doc)` 改为**永远锁定会话滚动容器**：先遍历 `querySelectorAll('[data-conversation-scroll]')` 取第一个 `clientHeight > 0` 的；锚点缺失/隐藏时只从官方会话标志 `[data-composer-seat], [data-chat-anchor-key]` 向上找可滚动祖先，**不再以 `event.target` 为起点**。这样焦点/事件目标在 genui 表格单元格、卡片或侧栏（实测 `hHd-Xa_scrollArea` 也满足旧兜底条件）里都不会滚错容器；找不到就返回 null 放行，而不是乱滚。实测 `[data-composer-seat]` 在 scrollBody 内、会话里 746 个 `[data-chat-anchor-key]` 也在其中。
+
+### 验证
+
+`__test` 增 `emitReadingIntent`；改 `findScrollport` 单测并新增 2 条（表格/卡片目标不被误选、`emitReadingIntent` 只发非冒泡 scroll key），**76/76 全绿**，`node --check` 通过。
+
+BrowserSkill 路线 1 端到端（刷新后 `data-chat-following-tail` 存在，正是旧实现失效状态）：合成 `Ctrl+K` → 探针记到 `ArrowDown` 意图事件、`scrollBy` 命中锚点 `top:-717`，`3317 → 2600` 且 2 秒后保持 2600、`following` 变 false；`Ctrl+J` → `2600 → 3317`；`Ctrl+I` → `[data-composer-input="true"]` 成为 activeElement；打开面板（`data-shortcut-modal="palette"`）后 `Ctrl+J` 仍是上下选择（activeIndex 0→1）、`scrollTop` 不变且无 `scrollBy`；输入 query `dsh` 后行按可见顺序编号 1…4，`Ctrl+1` 直达「dsh-loop插件改造方案二轮评审」并关闭面板。验证后 `bsk close`，无标签残留。
+
+### 边界（如实写明）
+
+本轮 `bsk press` 的 CDP 真键因页面持续「深度求索中」、计时器每秒变化触发 strict observation 安全策略被拒（沿用 v0.1.16 的 Ctrl+K/J 真键证据），本轮结论基于合成事件 + 官方状态机运行时实证；合成事件只验 DOM 语义，真人按键送达率仍需实机试用。`emitReadingIntent` 依赖官方 `READING_INTENTS` / `SCROLL_KEYS` 与 `[data-composer-seat]` / `[data-chat-anchor-key]` 口径，升级宿主后要复核；焦点在 iframe（画板 / viewer / 终端侧栏）、浏览器 UI 或原生 IME 时 keydown 不派发到父页面 window 的边界不变。
+
 ## 迭代清单（按优先级）
 
 拼音/中英混拼搜索（2026-12-09）、未读优先排序（2026-12-09）、状态徽标与侧栏定位高亮（2026-12-09，v0.1.6）均已完成，机制与取舍见「数据与排序」及上面两节。
