@@ -1042,6 +1042,35 @@ test('scrollDirection maps bare Ctrl+K/J to up/down and guards IME and modifiers
   assert.equal(t.scrollDirection(scrollEvent('1', { ctrlKey: true })), 0);
 });
 
+test('composerFocusKey accepts only bare Ctrl+I and guards IME', () => {
+  assert.equal(t.composerFocusKey(scrollEvent('i', { ctrlKey: true })), true);
+  assert.equal(t.composerFocusKey(scrollEvent('I', { ctrlKey: true })), true);
+  for (const extra of [{}, { metaKey: true }, { shiftKey: true }, { altKey: true }, { ctrlKey: true, metaKey: true }]) {
+    assert.equal(t.composerFocusKey(scrollEvent('i', extra)), false);
+  }
+  assert.equal(t.composerFocusKey(scrollEvent('i', { ctrlKey: true, isComposing: true })), false);
+  assert.equal(t.composerFocusKey(scrollEvent('Process', { ctrlKey: true })), false);
+  assert.equal(t.composerFocusKey(scrollEvent('i', { ctrlKey: true, keyCode: 229 })), false);
+  assert.equal(t.composerFocusKey(scrollEvent('k', { ctrlKey: true })), false);
+  assert.equal(t.scrollDirection(scrollEvent('i', { ctrlKey: true })), 0);
+});
+
+test('findScrollport prefers the official anchor, then a scrollable ancestor', () => {
+  const anchor = { clientHeight: 900 };
+  const doc = { querySelector: () => anchor, activeElement: null, body: {}, documentElement: {}, defaultView: null };
+  assert.equal(t.findScrollport(doc, null), anchor);
+  const body = { parentElement: null };
+  const parent = { clientHeight: 800, scrollHeight: 2000, parentElement: body };
+  const child = { nodeType: 1, clientHeight: 20, scrollHeight: 20, parentElement: parent };
+  const doc2 = {
+    querySelector: () => null, activeElement: child, body, documentElement: {},
+    defaultView: { getComputedStyle: () => ({ overflowY: 'auto' }) },
+  };
+  assert.equal(t.findScrollport(doc2, child), parent);
+  // A zero-height official anchor is not usable, so the fallback runs.
+  assert.equal(t.findScrollport({ ...doc2, querySelector: () => ({ clientHeight: 0 }) }, child), parent);
+});
+
 test('closed-palette scroll and open-palette selection use the same bare-ctrl gesture', () => {
   // When the palette is open, paletteKey still moves the selection with the
   // same keys; the scroll effect returns early on store.open and never fires.

@@ -259,6 +259,34 @@ BrowserSkill 路线 1（mac Chrome 后台 Agent Window 标签，`http://127.0.0.
 
 边界（别误当已解决）：CDP 派发仍绕过浏览器 UI / 系统级 accelerator（`Ctrl+K` 在 macOS 不是浏览器级保留键、风险较低，但输入法或系统快捷键可能占用，真人按键仍需实机采样）；`[data-conversation-scroll]` 是 rc.5 官方稳定属性，升级宿主后要复核；其它弹层 / 非会话页面一律放行；`repeat` 连续滚动的观感依赖浏览器 smooth 合并策略，未做逐帧采样。验证后 `bsk close`，无标签残留。
 
+## Ctrl+I 聚焦输入框与滚动手势加固（v0.1.17）
+
+用户反馈两件事：① v0.1.16 的 `Ctrl+K/J`「有时候会失效，按了没反应，重新用鼠标点一些地方又可以了，不清楚复现条件」；②「顺便实现下会话页面按 `ctrl+i` 自动将光标聚焦到对话的输入框」。
+
+### Ctrl+I
+
+同一个 `ctx.effect`（`'imroc-palette: conversation scroll'`）里加分支，纯函数 `composerFocusKey(event)` 复用裸 ctrl 与 IME guard，只认 `i`。命中时用官方稳定锚点 `[data-composer-input]`（实测该节点同时带 `data-composer-input="true"` / `data-lexical-editor="true"` / `role="textbox"` / `aria-label`，class 是 CSS Modules hash `uV2eYG_input`，**不依赖**）；要求 `getBoundingClientRect().height > 0` 才 `input.focus()`，然后走共用的 `consume(event)`（`preventDefault` + `stopPropagation` + `stopImmediatePropagation`）。不强制把 Lexical 光标移到末尾：官方 composer 自己会恢复上次 selection，抢着改 Range 反而容易与 Lexical 状态不同步。面板打开时 `store.open` 判定先 return，不会抢面板自己的 `.icp-input`。
+
+### 间歇失效的代码审计与加固
+
+没有稳定复现条件，但从「按了没反应，点一些地方又好了」出发做运行时探针（`window` capture 记录 `defaultPrevented`、焦点、模态属性、滚动容器）+ 装机源码审计，找到两处**整页放行**的 DOM 状态依赖，正好符合「时好时坏、点一下恢复」：
+
+1. **`[data-shortcut-modal]` 判定过宽（主因）**：原实现只要存在任意非 `palette` 的该属性就整页放行。源码里官方通用 Dialog（`dsh-web-frontend/dist/assets/index-Ciz7DZxv.js`）、抽屉模式侧栏（`dsh-client-ui-sidebar` 的 `drawer` → `sidebar`）、快捷键内联编辑（`dsh-client-ui-shortcuts` 的 `shortcut-edit`）都会设置它，且可能常驻或隐藏；一个残留/隐藏属性就足以让 `Ctrl+K/J` 在整个页面失效，用鼠标关掉对应弹层后恢复。改为**只有焦点确实在该可见 modal 内**才放行：`modal.clientHeight > 0 && modal.contains(document.activeElement)`。
+2. **滚动锚点单点依赖**：`[data-conversation-scroll]` 短暂缺失或 `clientHeight === 0`（切视图、加载态、虚拟列表重排）时原实现直接 return。新增纯函数 `findScrollport(doc, target)`：优先官方锚点，否则从事件目标/焦点向上找最近的可滚动祖先（`clientHeight > 100`、`scrollHeight > clientHeight + 20`、`overflowY` 为 auto/scroll/overlay），仍有稳定锚点优先、兜底只处理短暂缺失。
+
+### 剩余边界（如实写明，这类 DOM 侧无解）
+
+探针还观察到两件事，不能靠改比较器/监听修：
+
+- 焦点在 **iframe**（右侧栏的画板 / viewer / 终端侧栏等面板）或浏览器 UI / 原生 IME 时，keydown 根本不派发到父页面 window，window capture 监听收不到；「用鼠标点一些地方」把焦点移回页面就恢复，这与用户描述高度吻合，属浏览器事件模型边界。同理，若某个更早注册的 window capture 层对这两个键用 `stopImmediatePropagation`，后续监听（含 document/bubble 兜底）都收不到，DOM 侧无解。
+- 长会话内容持续增长时浏览器 scroll anchoring 会把 `scrollTop` 推大（探针里一次 `Ctrl+K` 后从 1864 涨到 4623.5），平滑滚动的视觉变化可能被内容增长抵消，看起来「没反应」；点鼠标不会改变这一点，属浏览器行为。
+
+### 验证
+
+`__test` 增 `composerFocusKey` / `findScrollport`；新增 2 条单测（Ctrl+I 的裸 ctrl/IME/其它键、`findScrollport` 官方锚点优先与祖先兜底），**74/74 全绿**。
+
+BrowserSkill 路线 1（mac Chrome 后台 Agent Window 标签）实证：刷新后 boot `client.js&rev=784f8632e310` 含 `composerFocusKey` / `findScrollport` / `data-composer-input`；焦点在 `BUTTON` 时合成 `Ctrl+I` → `defaultPrevented=true`、`document.activeElement` 变成 `[data-composer-input="true"]`；临时注入常驻 `data-shortcut-modal="sidebar"`（焦点不在其中）后合成 `Ctrl+K` 仍 `defaultPrevented=true`，证明加固后不再误放行，探针元素随即移除。`Ctrl+I` 的 CDP 真键（`bsk press`）因页面一直「深度求索中」导致 strict observation 反复变化而被安全策略拒绝，未做真键验收 —— 合成事件只验 DOM 语义，`Ctrl+K/J` 的 CDP 真键证据见 v0.1.16 节；验证后 `bsk close`，无标签残留。
+
 ## 迭代清单（按优先级）
 
 拼音/中英混拼搜索（2026-12-09）、未读优先排序（2026-12-09）、状态徽标与侧栏定位高亮（2026-12-09，v0.1.6）均已完成，机制与取舍见「数据与排序」及上面两节。
