@@ -1042,6 +1042,29 @@ test('scrollDirection maps bare Ctrl+K/J to up/down and guards IME and modifiers
   assert.equal(t.scrollDirection(scrollEvent('1', { ctrlKey: true })), 0);
 });
 
+test('scrollEdge maps bare Ctrl+U/D to top/bottom and guards IME and modifiers (v0.1.19)', () => {
+  assert.equal(t.scrollEdge(scrollEvent('u', { ctrlKey: true })), 'top');
+  assert.equal(t.scrollEdge(scrollEvent('d', { ctrlKey: true })), 'bottom');
+  assert.equal(t.scrollEdge(scrollEvent('U', { ctrlKey: true })), 'top');
+  assert.equal(t.scrollEdge(scrollEvent('D', { ctrlKey: true })), 'bottom');
+  for (const extra of [
+    {}, { metaKey: true }, { altKey: true }, { shiftKey: true },
+    { ctrlKey: true, metaKey: true }, { ctrlKey: true, shiftKey: true },
+  ]) {
+    assert.equal(t.scrollEdge(scrollEvent('u', extra)), null);
+    assert.equal(t.scrollEdge(scrollEvent('d', extra)), null);
+  }
+  assert.equal(t.scrollEdge(scrollEvent('u', { ctrlKey: true, isComposing: true })), null);
+  assert.equal(t.scrollEdge(scrollEvent('Process', { ctrlKey: true })), null);
+  assert.equal(t.scrollEdge(scrollEvent('d', { ctrlKey: true, keyCode: 229 })), null);
+  assert.equal(t.scrollEdge(scrollEvent('k', { ctrlKey: true })), null);
+  assert.equal(t.scrollEdge(scrollEvent('j', { ctrlKey: true })), null);
+  // Edge keys never double as a step scroll, and step keys never jump to an edge.
+  assert.equal(t.scrollDirection(scrollEvent('u', { ctrlKey: true })), 0);
+  assert.equal(t.scrollDirection(scrollEvent('d', { ctrlKey: true })), 0);
+  assert.equal(t.scrollEdge(scrollEvent('k', { ctrlKey: true })), null);
+});
+
 test('composerFocusKey accepts only bare Ctrl+I and guards IME', () => {
   assert.equal(t.composerFocusKey(scrollEvent('i', { ctrlKey: true })), true);
   assert.equal(t.composerFocusKey(scrollEvent('I', { ctrlKey: true })), true);

@@ -318,6 +318,26 @@ BrowserSkill 路线 1 端到端（刷新后 `data-chat-following-tail` 存在，
 
 本轮 `bsk press` 的 CDP 真键因页面持续「深度求索中」、计时器每秒变化触发 strict observation 安全策略被拒（沿用 v0.1.16 的 Ctrl+K/J 真键证据），本轮结论基于合成事件 + 官方状态机运行时实证；合成事件只验 DOM 语义，真人按键送达率仍需实机试用。`emitReadingIntent` 依赖官方 `READING_INTENTS` / `SCROLL_KEYS` 与 `[data-composer-seat]` / `[data-chat-anchor-key]` 口径，升级宿主后要复核；焦点在 iframe（画板 / viewer / 终端侧栏）、浏览器 UI 或原生 IME 时 keydown 不派发到父页面 window 的边界不变。
 
+## Ctrl+U/D 跳到会话顶部/底部（v0.1.19）
+
+用户追加需求：「再增加个 ctrl+u/d 滚动到顶部/底部」。与 `Ctrl+K/J` 的步进滚动并列，补两条直达边缘的手势。
+
+### 实现
+
+新增纯函数 `scrollEdge(event)`：`Ctrl+U` → `'top'`，`Ctrl+D` → `'bottom'`，其它返回 `null`，复用 `scrollDirection` 同一套裸 ctrl（`ctrlKey===true` 且无 meta/alt/shift）与 IME guard（`isComposing` / `'Process'` / `keyCode 229`）。effect 里与 `scrollDirection` 一起判定，只有 `dir === 0 && edge === null` 才 return；命中后共用同一条链路：`store.open` 与 `[data-shortcut-modal]` 放行边界 → `findScrollport(document)` 锁定会话滚动容器 → `emitReadingIntent(document, scrollport)` 声明官方阅读意图 → 滚动 → `consume(event)`。
+
+边缘分支单独走 `scrollTo`：目标是 `0` 或 `Math.max(0, scrollHeight - clientHeight)`（**floor，不是 scrollHeight**），`behavior` 与步进滚动一致（`prefers-reduced-motion: reduce` 降级 `'auto'`，否则 `'smooth'`）；元素无 `scrollTo` 时兜底 `scrollTop = top`。这里**必须**保留 v0.1.18 的 `emitReadingIntent`：跳到底部时官方 `ScrollFollow` 正在跟随尾部，不先解除 pin 一样会被 `reclaimBelow()` / `readingReference()` 拉回阅读锚点。零 manifest 变更，改动全在 `lib/client.js`。
+
+### 验证
+
+`__test` 增 `scrollEdge`；新增 1 条单测（裸 ctrl/IME/修饰键/大小写、与 `scrollDirection` 互斥），**77/77 全绿**，`node --check` 通过。
+
+BrowserSkill 路线 1 端到端（mac Chrome 后台标签，会话含 3 个 genui 表格、`following:true`）：hook `Element.prototype.scrollTo` / `scrollBy` 与 scrollport 的 capture keydown。合成 `Ctrl+U` → 探针记到 `ArrowDown` 意图事件、`scrollTo({top:0,behavior:'auto'})` 命中 `[data-conversation-scroll]`，`2927 → 0`、`defaultPrevented=true`；`Ctrl+D` → `scrollTo({top:8871})`（= `scrollHeight - clientHeight`），`5713 → 8871` 且 2 秒后保持 8871、`following` 变 true。回归：`Ctrl+K` 8871→8154、`Ctrl+J` 8154→8871（仍是 ±717 步进）、`Ctrl+I` 焦点变 `[data-composer-input="true"]`；`Meta+U` / `Ctrl+Shift+D` 不消费也无滚动调用；面板打开（`data-shortcut-modal="palette"`）后 `Ctrl+U/D` 不消费、无 `scrollTo`、`scrollTop` 不变。验证后 `bsk close`，无标签残留。
+
+### 边界
+
+`Ctrl+U` 到顶会触发官方「加载更早」的历史 prepend（`viewport.finishHistoryPrepend()`），内容增长后官方按阅读参考行保持视觉位置，`scrollTop` 数值会被推大（实测 0 → 5713、`scrollHeight` 4122 → 10066），这是官方的历史加载行为而非滚动被撤销；视觉上确实落在当时的顶部。`Ctrl+U` 在 macOS 输入框是 Emacs 式 kill-line、`Cmd+D` 是浏览器书签，但我们的 window capture `consume` 会 `preventDefault`，输入框不受影响；面板打开时 effect 先 return，`paletteKey` 对 `u`/`d` 放行，不抢面板输入。`emitReadingIntent` 依赖官方 `READING_INTENTS` / `SCROLL_KEYS` 口径，升级宿主后要复核；CDP 真键仍受 strict observation 限制（同 v0.1.18 边界）。
+
 ## 迭代清单（按优先级）
 
 拼音/中英混拼搜索（2026-12-09）、未读优先排序（2026-12-09）、状态徽标与侧栏定位高亮（2026-12-09，v0.1.6）均已完成，机制与取舍见「数据与排序」及上面两节。
