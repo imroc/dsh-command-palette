@@ -158,6 +158,8 @@ v0.1.1 修好面板后，用户反馈 ↑↓ 不能选、Esc 不能退出，而�
 
 ## 五级排序与 Ctrl+C 复制会话 ID（v0.1.14）
 
+> 注：本节描述的是 v0.1.14～v0.1.19 的口径。**v0.1.20 起「最近打开」的优先级已降到状态层之下**（current → stateRank → recentRank），见后文「状态层优先于最近打开（v0.1.20）」节；本节内「五级」「recentRank 在 stateRank 之前」等表述仅适用于旧版本。
+
 用户需求：排序依据的优先级从高到低为「最近打开（当前会话始终第一）→ 待确认 → 未读 → 其它状态（如工作中）→ 更新时间越新越前」；并在会话搜索界面支持 `Ctrl+C` 复制选中会话的 session id，可替代 `dsh-copy-session-id`。「会话搜索页面」判定为**面板里搜会话的界面**（`⌘K` 的「会话」分类或「全部」分类里的会话行）：官方 `session.search` 打开的是 `WorkspaceBrowser` rail 的 `SearchResults`，结果是 tree、没有 active/selected 索引与键盘选中逻辑，只有面板有 `visible[active]` 选中行。
 
 ### 五级是字典序分区，不是分数加成
@@ -337,6 +339,24 @@ BrowserSkill 路线 1 端到端（mac Chrome 后台标签，会话含 3 个 genu
 ### 边界
 
 `Ctrl+U` 到顶会触发官方「加载更早」的历史 prepend（`viewport.finishHistoryPrepend()`），内容增长后官方按阅读参考行保持视觉位置，`scrollTop` 数值会被推大（实测 0 → 5713、`scrollHeight` 4122 → 10066），这是官方的历史加载行为而非滚动被撤销；视觉上确实落在当时的顶部。`Ctrl+U` 在 macOS 输入框是 Emacs 式 kill-line、`Cmd+D` 是浏览器书签，但我们的 window capture `consume` 会 `preventDefault`，输入框不受影响；面板打开时 effect 先 return，`paletteKey` 对 `u`/`d` 放行，不抢面板输入。`emitReadingIntent` 依赖官方 `READING_INTENTS` / `SCROLL_KEYS` 口径，升级宿主后要复核；CDP 真键仍受 strict observation 限制（同 v0.1.18 边界）。
+
+## 状态层优先于最近打开（v0.1.20）
+
+用户要求「最近打开的优先级低于状态层」。这是 v0.1.14 之前那次排序争议的延续：当时用户觉得「有状态的会话应该排在更近但无状态的会话前面」，实证定位到是 MRU 命中压过状态层，当时选择了「保持现状不改代码」；这次明确调整层级顺序。
+
+### 改动
+
+只改共用纯函数 `compareRowRank(a,b)` 的字典序前缀顺序：`current` → `stateRank` → `recentRank`。`orderSessions`（行构造基础序）与 `rankRows`（最终可见序）都用它，所以一处改动两处同时生效；`sessionStateRank`、`recentSessionRank`、`pushRecentSession`、MRU 数据面（`apply` 里 `retainedBy.mainView` 订阅与 `execute` 记录）、`scoreRow`、层内 `score → updatedAt → order → key` 全部不动。`current === true` 仍恒第一，`recentRank = 0` 也保留（在同一状态层内仍优先，与第一段判定不冲突）。零 manifest 变更，改动全在 `lib/client.js` 与单测。
+
+新的优先级链（从高到低）：当前会话 → 状态层（0 待批准 / 1 未读 / 2 工作中|出错 / 3 普通）→ 最近打开 MRU（命中 1..30、未命中与非会话行 31）→ 搜索得分（层内，空 query 恒 1）→ `updatedAt` 降序 → 官方 nav `order` 升序 → key。语义变化：一个「待批准」但不在 MRU 里的会话现在排在 MRU 命中但普通状态的会话之前；同一状态层内 MRU 顺序与命中优先照旧；非会话行（工作区/文件/操作/页面）没有 rank 字段，仍落进最后一层，与会话行共享全局 50 行 limit 的既有倾向不变。
+
+### 验证
+
+更新 2 条既有单测（`orderSessions orders MRU hits 1..N and leaves misses at the fallback rank`、`rankRows agrees with orderSessions for an empty query, bare rows stay in the last tier`）的期望顺序，新增 1 条专项（`v0.1.20: status tier outranks MRU, MRU still orders inside one tier`：状态层压过 MRU、MRU 仍在层内生效、空 query 与字面 query 的 `rankRows` 与 `orderSessions` 一致），**78/78 全绿**，`node --check` 通过。
+
+### 边界
+
+MRU 仍是页面级瞬态、刷新即清、不跨设备；把它降级不会让「最近打开」失效，只是不再压过状态层。`Ctrl+数字` 编号直达、`Ctrl+C` 复制 id、面板键盘与 `Ctrl+K/J/U/D` 滚动手势均不回归（相关单测全绿）。本次未做浏览器运行时采样，排序语义由共用纯函数与单测钉住；`link:` 装机刷新页面即生效。
 
 ## 迭代清单（按优先级）
 

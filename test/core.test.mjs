@@ -802,12 +802,39 @@ test('orderSessions orders MRU hits 1..N and leaves misses at the fallback rank'
   assert.equal(t.recentSessionRank(recent, 's2'), t.SESSION_RECENT_FALLBACK);
   assert.equal(t.recentSessionRank(undefined, 's3'), t.SESSION_RECENT_FALLBACK);
   assert.equal(t.recentSessionRank({}, 's3'), t.SESSION_RECENT_FALLBACK);
-  // The MRU layer is compared before the state layer, so a pending miss stays behind.
+  // v0.1.20: the state layer is compared before MRU, so a pending miss
+  // overtakes the MRU hits; inside the plain tier MRU order is unchanged.
   const status = new Map([['s2', { pendingInteraction: { kind: 'approval' } }]]);
   const withStatus = t.orderSessions(list, priorityOptions({ recentSessionIds: recent, status }));
-  assert.deepEqual(withStatus.map(r => r.id), ['s3', 's1', 's2', 's4']);
-  assert.equal(withStatus[2].stateRank, 0);
-  assert.ok(t.compareRowRank(withStatus[0], withStatus[2]) < 0);
+  assert.deepEqual(withStatus.map(r => r.id), ['s2', 's3', 's1', 's4']);
+  assert.equal(withStatus[0].stateRank, 0);
+  assert.ok(t.compareRowRank(withStatus[0], withStatus[1]) < 0);
+});
+
+test('v0.1.20: status tier outranks MRU, MRU still orders inside one tier', () => {
+  const list = {
+    ids: ['plain-mru', 'pending-miss', 'unread-mru', 'plain-miss'],
+    byId: {
+      'plain-mru': { displayTitle: 'Plain MRU', updatedAt: 10 },
+      'pending-miss': { displayTitle: 'Pending miss', updatedAt: 999 },
+      'unread-mru': { displayTitle: 'Unread MRU', updatedAt: 5 },
+      'plain-miss': { displayTitle: 'Plain miss', updatedAt: 998 },
+    },
+  };
+  const status = new Map([
+    ['pending-miss', { pendingInteraction: { kind: 'approval' } }],
+    ['unread-mru', { completionUnread: true }],
+  ]);
+  const rows = t.orderSessions(list, priorityOptions({
+    recentSessionIds: ['plain-mru', 'unread-mru'], status,
+  }));
+  assert.deepEqual(rows.map(r => r.id), ['pending-miss', 'unread-mru', 'plain-mru', 'plain-miss']);
+  assert.deepEqual(rows.map(r => r.stateRank), [0, 1, 3, 3]);
+  assert.deepEqual(rows.map(r => r.recentRank),
+    [t.SESSION_RECENT_FALLBACK, 2, 1, t.SESSION_RECENT_FALLBACK]);
+  // rankRows shares the same prefix, for an empty and a literal query.
+  assert.deepEqual(t.rankRows(rows, '', 0).map(r => r.id), rows.map(r => r.id));
+  assert.deepEqual(t.rankRows(rows, 'Plain', 0).map(r => r.id), ['plain-mru', 'plain-miss']);
 });
 
 test('pushRecentSession dedupes, caps and shrugs off bad input', () => {
@@ -901,7 +928,7 @@ test('rankRows agrees with orderSessions for an empty query, bare rows stay in t
   const base = t.orderSessions(list, priorityOptions({ currentSessionId: 'cur', recentSessionIds: ['mru'], status }));
   const keys = base.map(r => r.key);
   assert.deepEqual(keys, [
-    'session:cur', 'session:mru', 'session:p', 'session:u', 'session:plain',
+    'session:cur', 'session:p', 'session:u', 'session:mru', 'session:plain',
   ]);
   assert.deepEqual(t.rankRows(base, '', 0).map(r => r.key), keys);
   assert.deepEqual(t.rankRows(base, '', 3).map(r => r.key), keys.slice(0, 3));
@@ -917,7 +944,7 @@ test('rankRows agrees with orderSessions for an empty query, bare rows stay in t
   const mixed = [bare[0], ...base.slice(0, 2), bare[1], ...base.slice(2), bare[2]];
   const ordered = t.rankRows(mixed, '', 0);
   assert.deepEqual(ordered.map(r => r.key), [
-    'session:cur', 'session:mru', 'session:p', 'session:u', 'session:plain',
+    'session:cur', 'session:p', 'session:u', 'session:mru', 'session:plain',
     'action:y', 'action:z', 'action:x',
   ]);
   // Session order and bare-row internal order are both unchanged (zero impact).
