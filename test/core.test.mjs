@@ -1092,6 +1092,36 @@ test('scrollEdge maps bare Ctrl+U/D to top/bottom and guards IME and modifiers (
   assert.equal(t.scrollEdge(scrollEvent('k', { ctrlKey: true })), null);
 });
 
+test('previousSessionKey accepts only bare Ctrl+- and guards IME and modifiers (v0.1.21)', () => {
+  assert.equal(t.previousSessionKey(scrollEvent('-', { ctrlKey: true })), true);
+  assert.equal(t.previousSessionKey(scrollEvent('_', { ctrlKey: true, code: 'Minus' })), true);
+  for (const extra of [
+    {}, { metaKey: true }, { altKey: true }, { shiftKey: true },
+    { ctrlKey: true, metaKey: true }, { ctrlKey: true, shiftKey: true },
+  ]) {
+    assert.equal(t.previousSessionKey(scrollEvent('-', extra)), false);
+  }
+  assert.equal(t.previousSessionKey(scrollEvent('-', { ctrlKey: true, isComposing: true })), false);
+  assert.equal(t.previousSessionKey(scrollEvent('Process', { ctrlKey: true })), false);
+  assert.equal(t.previousSessionKey(scrollEvent('-', { ctrlKey: true, keyCode: 229 })), false);
+  assert.equal(t.previousSessionKey(scrollEvent('k', { ctrlKey: true })), false);
+  // No overlap with the other bare-ctrl gestures.
+  assert.equal(t.scrollDirection(scrollEvent('-', { ctrlKey: true })), 0);
+  assert.equal(t.scrollEdge(scrollEvent('-', { ctrlKey: true })), null);
+  assert.equal(t.composerFocusKey(scrollEvent('-', { ctrlKey: true })), false);
+});
+
+test('previousSessionId picks the newest MRU entry that is not current (v0.1.21)', () => {
+  assert.equal(t.previousSessionId(['cur', 'a', 'b'], 'cur'), 'a');
+  assert.equal(t.previousSessionId(['a', 'cur', 'b'], 'cur'), 'a');
+  assert.equal(t.previousSessionId(['a', 'b'], undefined), 'a');
+  assert.equal(t.previousSessionId(['cur'], 'cur'), null);
+  assert.equal(t.previousSessionId([], 'cur'), null);
+  assert.equal(t.previousSessionId(null, 'cur'), null);
+  assert.equal(t.previousSessionId(['', null, 7, 'b'], 'cur'), 'b');
+  assert.equal(t.previousSessionId(['cur', 'cur', 'x'], 'cur'), 'x');
+});
+
 test('composerFocusKey accepts only bare Ctrl+I and guards IME', () => {
   assert.equal(t.composerFocusKey(scrollEvent('i', { ctrlKey: true })), true);
   assert.equal(t.composerFocusKey(scrollEvent('I', { ctrlKey: true })), true);

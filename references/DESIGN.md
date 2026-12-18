@@ -358,6 +358,26 @@ BrowserSkill 路线 1 端到端（mac Chrome 后台标签，会话含 3 个 genu
 
 MRU 仍是页面级瞬态、刷新即清、不跨设备；把它降级不会让「最近打开」失效，只是不再压过状态层。`Ctrl+数字` 编号直达、`Ctrl+C` 复制 id、面板键盘与 `Ctrl+K/J/U/D` 滚动手势均不回归（相关单测全绿）。本次未做浏览器运行时采样，排序语义由共用纯函数与单测钉住；`link:` 装机刷新页面即生效。
 
+## Ctrl+- 直接返回上一个会话（v0.1.21）
+
+用户需求：「支持 ctrl 加上 '-' 的组合键来直接返回上一个会话（不用弹出命令面板）」。
+
+### 实现
+
+在既有的 `'imroc-palette: conversation scroll'` window capture effect 里加一个分支，复用它已有的 `store.open` / `[data-shortcut-modal]` 放行边界与 `consume(event)`。新增两个纯函数：`previousSessionKey(event)` 只认裸 `Ctrl+-`（`event.key === '-'` 或 `event.code === 'Minus'`，同样的 IME guard 与无 meta/alt/shift 约束），`previousSessionId(recent, current)` 取 MRU 数组里第一条非空、非当前会话的 id。命中时用 `currentSessionId(actions.sessionsSnapshot())` 求当前主视图会话，再 `actions.execute({ kind:'session', id })` —— 复用面板自己的会话路径（`uiWorkspace.openSession` + `recordRecentSession` + `revealSession`），不打开面板、不改 MRU 数据面。零 manifest 变更，改动全在 `lib/client.js` 与单测。
+
+「上一个会话」用现有 MRU 定义：它是按打开时间去重、最新在前的列表（v0.1.14 起用 `retainedBy.mainView > 0` 订阅近似），不是历史栈，所以语义是「切回刚才打开的那个会话」。`execute` 会把目标记进 MRU（移到最前），再按一次 Ctrl+- 时当前会话已变成目标，于是取到原来的会话 —— 形成两个会话之间的来回切换，与浏览器后退/编辑器 Ctrl+Tab 的手感一致。**无历史时也消费按键**：`Ctrl+-` 是浏览器缩小页面的保留键，放行会让刷新后（MRU 只有当前会话）意外缩放页面。
+
+### 验证
+
+`__test` 增 `previousSessionKey` / `previousSessionId`；新增 2 条单测（裸 ctrl/IME/修饰键/与其它手势互斥、MRU 跳过当前与脏数据兜底），**80/80 全绿**，`node --check` 通过。
+
+BrowserSkill 路线 1 端到端（mac Chrome 后台标签打开容器 Web UI 会话页）：合成 `Meta+K` 打开面板 → `Ctrl+1` 直达编号 1 会话（构造 MRU，标题变「快捷面板」）→ 合成 `Ctrl+-`，`defaultPrevented=true`、面板未弹出、标题回到「评估并彻底卸载 dsh viewer 插件」；再按一次 `Ctrl+-` 又回到「快捷面板」，往返语义成立。验证后 `bsk close`，无标签残留。
+
+### 边界
+
+MRU 是页面级瞬态、刷新即清、不跨设备；刷新后没有历史，Ctrl+- 会静默消费而无切换。面板打开时 effect 先 return，按键仍归面板/浏览器（不拦截）。CDP 派发绕过浏览器 UI / 系统级 accelerator，`Ctrl+-` 在 Windows/Linux Chrome 是缩小页面的保留键，真人按键是否被浏览器先吞掉仍需实机试用（macOS 上缩小是 `Cmd+-`，风险较低）；若被吞，只能换成不与浏览器冲突的组合（如加修饰键走 `registerFixed`）。
+
 ## 迭代清单（按优先级）
 
 拼音/中英混拼搜索（2026-12-09）、未读优先排序（2026-12-09）、状态徽标与侧栏定位高亮（2026-12-09，v0.1.6）均已完成，机制与取舍见「数据与排序」及上面两节。
