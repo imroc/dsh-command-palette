@@ -17,6 +17,20 @@ test('ModuleLoader id matches the package name', () => {
   assert.equal(captured.id, '@imrocchan/dsh-command-palette');
   assert.equal(typeof plugin.apply, 'function');
   assert.ok(plugin.inject.includes('shortcuts'));
+  assert.ok(plugin.inject.includes('remote'));
+  assert.ok(!plugin.inject.includes('remote.fileReferences'), 'no version-specific associated key in inject');
+});
+
+test('fileReferences prefers the 0.4 colon key and falls back to the legacy dot key', () => {
+  const service = { list: () => ({ ok: true, value: [] }) };
+  const calls = [];
+  const modern = { get(key) { calls.push(key); return key === 'remote:fileReferences' ? service : undefined } };
+  assert.equal(t.fileReferencesOf(modern), service);
+  assert.deepEqual(calls, ['remote:fileReferences']);
+  const legacy = { get(key) { return key === 'remote.fileReferences' ? service : undefined } };
+  assert.equal(t.fileReferencesOf(legacy), service);
+  assert.equal(t.fileReferencesOf(undefined), undefined);
+  assert.equal(t.fileReferencesOf({}), undefined);
 });
 
 test('fold normalizes width, case and whitespace', () => {

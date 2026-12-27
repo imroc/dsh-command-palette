@@ -35,7 +35,7 @@
 
 `shortcuts.register` 会在接受命令前校验**全部** `runtime:platform` 默认键，而在 Cordis effect 里抛错会让整个 client half 卸载。装机 `0.2.2-rc.5` 的 Linux Web 白名单只放行 Mod+Slash / Mod+Shift+Comma / Mod+Shift+Period 三组，其中两组已被 `shortcuts.open` 与 `inspector.toggle` 占用，所以 `Mod+Shift+Comma` 是两个非 mac 平台唯一空闲且避开浏览器保留键的组合；注册处还加了兜底，未来即使冲突也不会把弹层一起带走。预检过程见 [references/DESIGN.md](references/DESIGN.md)。
 
-弹层注册到 `shell.overlay`（list/root、`replaceRisk: none`），用渲染器的 `useDocumentPortal()` 渲染。数据来自 `ctx.sessions.list`、`ctx.workspaces.list`、`ctx.shortcuts.catalog`、`ctx.slots.entries('settings.section')`、`ctx.remote.fileReferences.list`，以及渲染器 root 作用域标准 prop `useSessionStatus(s => s)`（`Map<SessionId, {running, pendingInteraction, completionUnread}>`）；切换用 `ctx.uiWorkspace.openSession/openWorkspace`、`ctx.sidebarRight.openResource`、`ctx.shortcuts.registry.invoke`。不 import 任何 Harness Client 包，不需要新增 `inject`。
+弹层注册到 `shell.overlay`（list/root、`replaceRisk: none`），用渲染器的 `useDocumentPortal()` 渲染。数据来自 `ctx.sessions.list`、`ctx.workspaces.list`、`ctx.shortcuts.catalog`、`ctx.slots.entries('settings.section')`、文件引用服务，以及渲染器 root 作用域标准 prop `useSessionStatus(s => s)`（`Map<SessionId, {running, pendingInteraction, completionUnread}>`）；切换用 `ctx.uiWorkspace.openSession/openWorkspace`、`ctx.sidebarRight.openResource`、`ctx.shortcuts.registry.invoke`。不 import 任何 Harness Client 包，不需要新增 `inject`。文件查询在调用时按 `ctx.get('remote:fileReferences') || ctx.get('remote.fileReferences')` 解析文件引用服务：DSH 0.4 把 Cordis 关联服务键从 `remote.fileReferences` 改名为 `remote:fileReferences`（旧点号写法在 0.4 只是过渡兼容层；更早的宿主不认冒号写法），所以插件不在 `inject` 里钉死某个版本的关联键，0.2/0.3 与 0.4+ 的「文件」分类都能用。
 
 设置分区就是官方 `settings.section` 插槽的注册项（`id`、`order`、本地化 `label`），投影口径与 `dsh-client-ui-settings-general` 的设置壳一致：按 `order` 稳定排序，插槽 ledger 或 locale 变化时重读。`slots` 与 `locale` 本来就在 inject 里，因此「页面」分类零 manifest 变更。官方 `settings.open` 只能打开默认分区，`openSettings(sectionId)` 是单席位 `settings.launcher` 的 owner prop、不是可调用的 service，所以选中分区时先 invoke `settings.open`，再在 `[data-shortcut-modal="settings"]` 内有限重试点击同名导航行；找不到时退化为「只打开默认分区」。「插件」主面板走 `ctx.get('pluginNavigation')?.openList()`（官方插件同款 `reflect.provide` service），缺失时回落 `ctx.layout.selectPanel('plugins')`，不新增 `inject`。「页面」分类刻意不放进「全部」：后者有 `SESSION_LIMIT` 上限，长会话列表会把新入口挤掉。侧栏定位只往官方自己的 `data-row-key` 行上写一个临时的 `data-icp-locate` 属性，其余 DOM 都在组件内渲染。
 
@@ -53,7 +53,7 @@
 
 ## 环境要求
 
-- DeepSeek Harness `>= 0.2.2-rc.5`，`web` profile（纯客户端插件）。
+- DeepSeek Harness `>= 0.2.2-rc.5`（已在 `0.4.0-rc.1` 验证），`web` profile（纯客户端插件）。
 - 默认键位覆盖 macOS（`⌘⇧P` / `⌘K`）与 Linux/Windows Web（`Ctrl+Shift+,`）；所有默认键都能在快捷键设置页改键。
 
 ## 安装
